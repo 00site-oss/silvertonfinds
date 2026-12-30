@@ -6,6 +6,7 @@ const db = require('./db');
 const ai = require('./ai');
 const samples = require('./samples');
 const labels = require('./labels');
+const cards = require('./cards');
 const { html, exact, weight, sticker, CATEGORIES, CONDITIONS, STATUS, layout } = require('./html');
 const r = require('./router')();
 const { q } = db;
@@ -46,6 +47,7 @@ r.post('/logout', async (req, res) => {
 // ---------- items ----------
 r.get('/', async (req, res) => {
   await db.tidy();
+  await cards.syncOpen();
   const s = await db.settings();
   const tabs = { available: 'For sale', reserved: 'On hold', sold: 'Sold', hidden: 'Hidden' };
   const tab = tabs[req.query.show] ? req.query.show : 'available';
@@ -54,7 +56,8 @@ r.get('/', async (req, res) => {
   const [{ demo }] = await q('SELECT count(*)::int AS demo FROM items WHERE is_demo AND status <> \'hidden\'');
   const [todo] = await q(`SELECT count(*) FILTER (WHERE status = 'payment_sent')::int AS check, count(*) FILTER (WHERE status = 'paid')::int AS send FROM orders`);
   await page(req, res, { s, title: 'Items', body: html`<div class="wrap page">
-${!s.paypal && html`<p class="note bad">Buyers can’t pay yet. <a href="/admin/settings">Add your PayPal.me name in Settings</a>.</p>`}
+${!s.paypal && !cards.enabled() && html`<p class="note bad">Buyers can’t pay yet. Add a STRIPE_SECRET_KEY for cards (the README shows how), or <a href="/admin/settings">your PayPal.me name in Settings</a>.</p>`}
+${cards.testMode() && html`<p class="note bad">Card payments are in test mode. Orders paid by test card are not real money. Don’t ship them.</p>`}
 ${!s.contact_email && html`<p class="note">Shoppers have no way to email you. <a href="/admin/settings">Add a contact email in Settings</a>. Your privacy policy points people to it.</p>`}
 ${(todo.check > 0 || todo.send > 0) && html`<p class="note"><a href="/admin/orders">${[todo.check && `${todo.check} payment${todo.check > 1 ? 's' : ''} to check`, todo.send && `${todo.send} order${todo.send > 1 ? 's' : ''} to hand over or mail`].filter(Boolean).join(' and ')}</a></p>`}
 <div class="headrow"><h1>Items</h1><a class="btn btn-big" href="/admin/new">Add an item</a></div>
@@ -173,6 +176,7 @@ r.post('/api/describe', rateLimit({ store: new db.HitStore('ai'), windowMs: 3600
 
 // ---------- orders ----------
 r.get('/orders', async (req, res) => {
+  await cards.syncOpen();
   const all = req.query.show === 'done';
   const rows = await q(`SELECT o.*, (SELECT string_agg(title, ', ' ORDER BY item_id) FROM order_items WHERE order_id = o.id) AS what FROM orders o
     WHERE status ${all ? '' : 'NOT'} IN ('shipped','picked_up','cancelled')
@@ -209,8 +213,10 @@ function labelPanel(o, s, l, problem, byHand) {
 }
 
 r.get('/orders/:id(\\d{1,9})', async (req, res, next) => {
-  const [o] = await q(`SELECT *, now() - created_at > interval '24 hours' AS old FROM orders WHERE id = $1`, [req.params.id]);
+  const find = async () => (await q(`SELECT *, now() - created_at > interval '24 hours' AS old FROM orders WHERE id = $1`, [req.params.id]))[0];
+  let o = await find();
   if (!o) return next();
+  if (await cards.sync(o)) o = await find();
   const s = await db.settings();
   const label = await labels.get(o.id);
   const lines = await q('SELECT * FROM order_items WHERE order_id = $1 ORDER BY item_id', [o.id]);
@@ -221,8 +227,10 @@ r.get('/orders/:id(\\d{1,9})', async (req, res, next) => {
   const mail = `mailto:${encodeURIComponent(o.email)}?subject=${encodeURIComponent(`${s.store_name} order ${o.number}`)}&body=${encodeURIComponent(`Hi ${o.name},\n\n\n\nYour order page: ${link}`)}`;
   await page(req, res, { s, title: `Order ${o.number}`, scripts: ['/admin.js'], body: html`<div class="wrap page order"><p class="noprint"><a href="/admin/orders">All orders</a></p>
 <div class="headrow"><h1>Order ${o.number}</h1><span class="st st-${o.status}">${STATUS[o.status]}</span></div>
-${unpaid && html`<section class="panel noprint"><h2>Check the payment</h2><p>Look in PayPal for <b>${exact(o.total_cents)}</b> from ${o.name}, with ${o.number} in the note. Confirm only after you see the money there. A buyer pressing “I’ve paid” is not proof.</p>
-  <div class="acts"><a class="btn btn-plain" href="https://www.paypal.com/activities" target="_blank" rel="noopener noreferrer">Open PayPal activity</a>${act('paid', 'I see the payment')}</div>
+${o.card_paid && html`<p class="note ${o.card_test || (o.status === 'cancelled' && !o.card_refunded) ? 'bad' : ''} noprint">${o.card_test ? 'Paid with a TEST card. This is not real money, so don’t ship it.' : o.card_refunded ? 'Paid by card, then refunded.' : o.status === 'cancelled' ? 'The buyer paid by card on a cancelled order. Refund them in Stripe.' : 'Paid by card. Stripe confirmed the full amount.'}</p>`}
+${unpaid && html`<section class="panel noprint"><h2>${s.paypal ? 'Check the payment' : 'Waiting for payment'}</h2>${o.card_session && html`<p>If they pay by card, this order changes to “Paid” by itself. Reload to check.</p>`}
+  ${s.paypal && html`<p>Look in PayPal for <b>${exact(o.total_cents)}</b> from ${o.name}, with ${o.number} in the note. Confirm only after you see the money there. A buyer pressing “I’ve paid” is not proof.</p>
+  <div class="acts"><a class="btn btn-plain" href="https://www.paypal.com/activities" target="_blank" rel="noopener noreferrer">Open PayPal activity</a>${act('paid', 'I see the payment')}</div>`}
   ${o.old && html`<p class="fine">This order is over a day old. If no money came, cancel it to put the items back on sale.</p>`}</section>`}
 ${o.status === 'paid' && o.delivery === 'ship' && labelPanel(o, s, label, req.query.problem, html`<ol class="steps">
   <li>Open Click-N-Ship and sign in to your free USPS.com account.<br><a class="btn btn-plain" href="https://cnsb.usps.com/" target="_blank" rel="noopener noreferrer">Open Click-N-Ship</a></li>
@@ -236,13 +244,35 @@ ${o.status === 'paid' && o.delivery === 'pickup' && html`<section class="panel n
 <section><h2>Buyer</h2><p>${o.delivery === 'ship' ? (o.email ? address : ['Erased']).map((a, n) => html`${n > 0 && html`<br>`}${a}`) : o.name}</p><p class="noprint"><a href="${mail}">${o.email}</a>${o.phone && html`<br>${o.phone}`}</p>${o.note && html`<p class="note">“${o.note}”</p>`}
 ${o.tracking && html`<p>Tracking: <a href="https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(o.tracking)}" target="_blank" rel="noopener noreferrer">${o.tracking}</a></p>`}</section></div>
 <div class="acts noprint"><button type="button" class="btn btn-plain" data-print>Print packing slip</button><a class="btn btn-plain" href="/order/${o.token}">See the buyer’s page</a>
-${(unpaid || o.status === 'paid') && act('cancel', 'Cancel order', 'linkish danger', o.status === 'paid' ? 'Cancel this paid order? The items go back on sale. You need to send the refund yourself in PayPal.' : 'Cancel this order and put the items back on sale? Check PayPal first.')}
+${(unpaid || o.status === 'paid') && act('cancel', o.card_paid ? 'Cancel and refund the card' : 'Cancel order', 'linkish danger', o.card_paid ? `Cancel this order and refund ${exact(o.total_cents)} to the buyer’s card? The items go back on sale. This can’t be undone.` : o.status === 'paid' ? 'Cancel this paid order? The items go back on sale. You need to send the refund yourself in PayPal.' : 'Cancel this order and put the items back on sale? Check PayPal first.')}
 ${['shipped', 'picked_up', 'cancelled'].includes(o.status) && o.email && act('erase', 'Erase buyer details', 'linkish danger', 'Erase this buyer’s name, email, phone, address, note and tracking number? The items and prices stay for your records. This can’t be undone.')}</div></div>` });
 });
 
 const MOVES = { paid: ['awaiting_payment', 'payment_sent'], shipped: ['paid'], picked_up: ['paid'], cancel: ['awaiting_payment', 'payment_sent', 'paid'] };
+// Cards: never cancel an order the buyer can still pay for, and send the money back first if they have paid.
+async function beforeCancel(id) {
+  const [o] = await q('SELECT * FROM orders WHERE id = $1', [id]);
+  if (!o || !MOVES.cancel.includes(o.status)) return;
+  if ((await q(`SELECT 1 FROM labels WHERE order_id = $1 AND state IN ('buying','bought','refunding')`, [id])).length) return; // refused below
+  let justPaid;
+  try { justPaid = await cards.close(o); } catch (e) { console.error('Could not close card page:', e.message); throw fail('Stripe didn’t confirm the payment page is closed, so nothing was cancelled. Try again in a minute.', 502); }
+  if (justPaid) throw fail('The buyer just paid by card. Reload the order. You can still cancel it, which refunds them.', 409);
+  if (o.card_paid && !o.card_refunded) {
+    try { await cards.refund(o); } catch (e) {
+      if (e.code !== 'charge_already_refunded') { console.error('Refund failed:', o.number, e.message); throw fail('Stripe didn’t make the refund, so nothing was cancelled. Try again, or refund it on stripe.com.', 502); }
+    }
+    await q('UPDATE orders SET card_refunded = true WHERE id = $1', [id]);
+  }
+}
 r.post('/orders/:id(\\d{1,9})/:action(paid|shipped|picked_up|cancel)', async (req, res) => {
   const { id, action } = req.params;
+  if (action === 'cancel') await beforeCancel(id);
+  if (action === 'paid') { // confirmed by hand, so close the card page to stop a second payment
+    const [o] = await q('SELECT * FROM orders WHERE id = $1', [id]);
+    let byCard = false;
+    try { byCard = o && await cards.close(o); } catch (e) { console.error('Could not close card page:', e.message); throw fail('Stripe didn’t confirm the card page is closed, so nothing changed. Try again in a minute.', 502); }
+    if (byCard) throw fail('This buyer also just paid by card. Reload the order, and refund one of the two payments.', 409);
+  }
   await db.tx(async (t) => {
     const [o] = await t('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [id]);
     const kindOk = action === 'shipped' ? o?.delivery === 'ship' : action === 'picked_up' ? o?.delivery === 'pickup' : true;
@@ -307,7 +337,8 @@ const settingsPage = async (req, res, v, msg, bad) => {
   if (bad) res.status(400);
   await page(req, res, { s, title: 'Settings', body: html`<div class="wrap narrow page"><h1>Settings</h1>${msg && html`<p class="note ${bad ? 'bad' : ''}" role="status">${msg}</p>`}
 <form method="post" action="/admin/settings" class="stack">
-<label class="f">Your PayPal.me link<input name="paypal" value="${f.paypal}" placeholder="paypal.me/YourName" autocapitalize="off" autocomplete="off"><small>Paste the link or just the name. Buyers pay here.</small></label>
+<p class="fine">Cards: ${cards.enabled() ? (cards.testMode() ? 'Stripe is connected in test mode. No real money moves.' : 'Stripe is connected.') : 'to take cards, Apple Pay and Google Pay, add a STRIPE_SECRET_KEY (the README shows how).'}</p>
+<label class="f">Your PayPal.me link${cards.enabled() && ' (optional)'}<input name="paypal" value="${f.paypal}" placeholder="paypal.me/YourName" autocapitalize="off" autocomplete="off"><small>Paste the link or just the name. ${cards.enabled() ? 'A second way to pay. You confirm these payments by hand. Leave it empty for cards only.' : 'Buyers pay here.'}</small></label>
 ${s.paypal && html`<p class="fine"><a href="https://www.paypal.com/paypalme/${encodeURIComponent(s.paypal)}/1USD" target="_blank" rel="noopener noreferrer">Test it: open your link asking for $1</a></p>`}
 <label class="f">Shop name<input name="store_name" value="${f.store_name}" required maxlength="60"></label>
 <label class="f">Headline<input name="headline" value="${f.headline}" required maxlength="90"></label>

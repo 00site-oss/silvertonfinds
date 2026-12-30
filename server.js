@@ -11,7 +11,7 @@ if (process.env.TRUST_PROXY === '1' || process.env.VERCEL) app.set('trust proxy'
 
 app.use((req, res, next) => {
   res.set({
-    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://checkout.stripe.com",
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
   });
   // Block form posts coming from other websites.

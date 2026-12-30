@@ -4,6 +4,7 @@ const db = require('./db');
 const { html, money, exact, weight, DOTS, sticker, icon, LIGHTS, CATEGORIES, STATUS, layout } = require('./html');
 const sign = require('./sign');
 const legal = require('./legal');
+const cards = require('./cards');
 const r = require('./router')();
 const { q } = db;
 
@@ -136,7 +137,9 @@ async function cartPage(req, res, error, v = {}) {
   const s = await db.settings();
   const c = await loadCart(req, s);
   if (c.gone) setCart(req, res, c.items.map((i) => i.id));
-  const canPay = Boolean(s.paypal);
+  const least = c.sub + (c.ship === null ? 0 : c.ship); // enough for a card if they ship
+  const card = cards.canPay(least);
+  const canPay = Boolean(s.paypal) || card;
   const delivery = c.ship === null ? 'pickup' : v.delivery || 'ship';
   const inp = (name, label, attrs = '', cls = '') => html`<label class="f ${cls}">${label}<input name="${name}" value="${v[name] || ''}" ${attrs}></label>`;
   res.status(error ? 400 : 200);
@@ -163,8 +166,8 @@ ${!c.items.length ? html`<div class="empty"><p>Your cart is empty.</p><a class="
     ${inp('zip', 'ZIP code', html`autocomplete="postal-code" inputmode="numeric" pattern="[0-9]{5}(-[0-9]{4})?" data-need`)}</fieldset>
   <label class="f">Note to the seller (optional)<textarea name="note" rows="2" maxlength="500">${v.note || ''}</textarea></label>
   <dl class="sum"><dt>Items</dt><dd>${exact(c.sub)}</dd><dt>Shipping</dt><dd data-shipping>${delivery === 'ship' ? exact(c.ship) : 'Free'}</dd><dt>Total</dt><dd data-total>${exact(c.sub + (delivery === 'ship' ? c.ship : 0))}</dd></dl>
-  ${canPay ? html`<button class="btn btn-big btn-wide">Reserve and pay with PayPal</button><p class="fine">We hold your items, then you pay on PayPal. By ordering, you agree to our <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>.</p>`
-    : html`<p class="note">Online payment isn’t switched on yet. Please check back soon.</p>`}
+  ${canPay ? html`<button class="btn btn-big btn-wide">${card ? 'Continue to payment' : 'Reserve and pay with PayPal'}</button><p class="fine">${card ? 'Card, Apple Pay or Google Pay' : 'We hold your items, then you pay on PayPal'}${card && s.paypal && ', or PayPal'}. By ordering, you agree to our <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>.</p>`
+    : html`<p class="note">${cards.enabled() ? 'Card payments start at 50 cents. Add another item to check out.' : 'Online payment isn’t switched on yet. Please check back soon.'}</p>`}
 </form></div>`}</div>` });
 }
 r.get('/cart', (req, res) => cartPage(req, res));
@@ -177,7 +180,7 @@ r.post('/checkout', slow('checkout', 12, 60), async (req, res) => {
     address1: field(b, 'address1', 100), address2: field(b, 'address2', 60), city: field(b, 'city', 60), state: field(b, 'state', 2), zip: field(b, 'zip', 10), note: field(b, 'note', 500) };
   const s = await db.settings();
   const ids = cartIds(req);
-  if (!s.paypal) return cartPage(req, res, 'Online payment isn’t switched on yet.', v);
+  if (!s.paypal && !cards.enabled()) return cartPage(req, res, 'Online payment isn’t switched on yet.', v);
   if (!ids.length) return cartPage(req, res);
   if (!v.name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) return cartPage(req, res, 'Enter your name and a valid email address.', v);
   if (v.delivery === 'ship') {
@@ -194,6 +197,7 @@ r.post('/checkout', slow('checkout', 12, 60), async (req, res) => {
       if (v.delivery === 'ship' && ship === null) throw fail('This order can’t be mailed. Choose pickup instead.');
       if (b.seen !== items.map((i) => `${i.id}:${i.price_cents}`).join(',') || (v.delivery === 'ship' && String(ship) !== b.seen_ship)) throw fail('A price changed since you opened your cart. Check the new total and try again.');
       const shipping = v.delivery === 'ship' ? ship : 0;
+      if (!s.paypal && !cards.canPay(sub + shipping)) throw fail('Card payments start at 50 cents. Add another item to check out.');
       const [o] = await t(`INSERT INTO orders (token, delivery, name, email, phone, address1, address2, city, state, zip, note, items_cents, shipping_cents, total_cents, weight_oz)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id, token`,
       [crypto.randomBytes(24).toString('base64url'), v.delivery, v.name, v.email, v.phone, v.address1, v.address2, v.city, v.state, v.zip, v.note, sub, shipping, sub + shipping, oz]);
@@ -206,22 +210,47 @@ r.post('/checkout', slow('checkout', 12, 60), async (req, res) => {
     throw e;
   }
   setCart(req, res, []);
+  // Straight to the card page. PayPal is offered on the order page if they come back without paying.
+  const [o] = await q('SELECT * FROM orders WHERE token = $1', [token]);
+  if (cards.canPay(o.total_cents)) return toCard(req, res, o);
   res.redirect(303, `/order/${token}`);
 });
 
 const getOrder = async (req) => /^[\w-]{32}$/.test(req.params.token) ? (await q('SELECT * FROM orders WHERE token = $1', [req.params.token]))[0] : null;
 
-r.get('/order/:token', async (req, res, next) => {
+const siteUrl = (req) => (process.env.SITE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+async function toCard(req, res, o) {
+  try {
+    const lines = await q('SELECT title, price_cents FROM order_items WHERE order_id = $1 ORDER BY item_id', [o.id]);
+    return res.redirect(303, await cards.start(o, lines, siteUrl(req)));
+  } catch (e) {
+    console.error('Card page failed:', o.number, e.message);
+    return res.redirect(303, `/order/${o.token}?card=problem`);
+  }
+}
+r.post('/order/:token/card', slow('card', 30, 60), async (req, res, next) => {
   const o = await getOrder(req);
   if (!o) return next();
+  if (!['awaiting_payment', 'payment_sent'].includes(o.status) || o.card_paid || !cards.canPay(o.total_cents)) return res.redirect(303, `/order/${o.token}`);
+  return toCard(req, res, o);
+});
+
+r.get('/order/:token', async (req, res, next) => {
+  let o = await getOrder(req);
+  if (!o) return next();
+  if (await cards.sync(o)) o = await getOrder(req);
   const s = await db.settings();
   const lines = await q('SELECT * FROM order_items WHERE order_id = $1 ORDER BY item_id', [o.id]);
+  const card = cards.canPay(o.total_cents);
   const pay = `https://www.paypal.com/paypalme/${encodeURIComponent(s.paypal)}/${(o.total_cents / 100).toFixed(2)}USD`;
   const head = { awaiting_payment: 'Your items are on hold. Pay to make them yours.', payment_sent: 'Thanks! We’re checking for your payment.',
     paid: o.delivery === 'ship' ? 'Paid. We’re packing your box.' : 'Paid. Let’s set up your pickup.', shipped: 'Your box is in the mail.', picked_up: 'All done. Enjoy your find!', cancelled: 'This order was cancelled.' }[o.status];
   res.set('Cache-Control', 'no-store');
   await page(req, res, { s, title: `Order ${o.number}`, scripts: ['/shop.js'], body: html`<div class="wrap narrow page"><p class="ordno">Order ${o.number}</p><h1>${head}</h1>
-${o.status === 'awaiting_payment' && html`<ol class="steps">
+${req.query.card === 'problem' && !o.card_paid && html`<p class="note bad" role="alert">The card page didn’t open, and you haven’t been charged. Try again in a minute${s.paypal && ', or use PayPal'}.</p>`}
+${req.query.card === 'done' && ['awaiting_payment', 'payment_sent'].includes(o.status) && html`<p class="note" role="status">We’re confirming your payment with the card company. <a href="/order/${o.token}?card=done">Check again</a>.</p>`}
+${o.status === 'awaiting_payment' && card && html`<form method="post" action="/order/${o.token}/card"><button class="btn btn-big">Pay ${exact(o.total_cents)} by card</button></form><p class="fine">Apple Pay and Google Pay work too, on devices that have them. You pay on Stripe’s secure page.${cards.testMode() && ' Test mode: no real money moves.'}</p>`}
+${o.status === 'awaiting_payment' && s.paypal && html`${card && html`<h2 class="or">Or pay with PayPal</h2>`}<ol class="steps">
   <li><b>Pay ${exact(o.total_cents)} on PayPal.</b> The amount is filled in for you. Choose “goods and services” if PayPal asks, and add <strong>${o.number}</strong> as the note.
     ${s.paypal && html`<br><a class="btn btn-big btn-pp" href="${pay}" target="_blank" rel="noopener noreferrer">Pay ${exact(o.total_cents)} with PayPal</a>`}</li>
   <li><b>Come back and tell us.</b> PayPal doesn’t notify this site, so press the button after you pay.
@@ -229,7 +258,8 @@ ${o.status === 'awaiting_payment' && html`<ol class="steps">
 ${o.status === 'payment_sent' && html`<p>The seller will match ${exact(o.total_cents)} to order ${o.number} by hand. This page will change to “Paid” when that’s done.</p>${s.paypal && html`<p class="fine">Haven’t paid yet? <a href="${pay}" target="_blank" rel="noopener noreferrer">Open PayPal again</a></p>`}`}
 ${o.status === 'paid' && o.delivery === 'pickup' && html`<p class="keep">${s.pickup_info}</p>`}
 ${o.status === 'shipped' && o.tracking && html`<p>USPS tracking: <a href="https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(o.tracking)}" rel="noopener noreferrer">${o.tracking}</a></p>`}
-${o.status === 'cancelled' && html`<p>Already paid? ${s.contact_email ? html`Email <a href="mailto:${s.contact_email}">${s.contact_email}</a>` : 'Contact the seller through PayPal'} with order ${o.number}.</p>`}
+${o.status === 'cancelled' && o.card_refunded && html`<p>Your card was refunded ${exact(o.total_cents)}. Banks usually take 5 to 10 days to show it.</p>`}
+${o.status === 'cancelled' && !o.card_refunded && html`<p>Already paid? ${s.contact_email ? html`Email <a href="mailto:${s.contact_email}">${s.contact_email}</a>` : 'Contact the seller through PayPal'} with order ${o.number}.</p>`}
 <dl class="sum">${lines.map((l) => html`<dt>${l.title}</dt><dd>${exact(l.price_cents)}</dd>`)}<dt>${o.delivery === 'ship' ? 'USPS shipping' : 'Pickup in Silverton'}</dt><dd>${o.shipping_cents ? exact(o.shipping_cents) : 'Free'}</dd><dt>Total</dt><dd>${exact(o.total_cents)}</dd></dl>
 ${o.delivery === 'ship' && html`<p class="fine">Shipping to ${o.name}, ${o.address1}${o.address2 && `, ${o.address2}`}, ${o.city}, ${o.state} ${o.zip}</p>`}
 <p class="fine">Save this page. You can also get back here from <a href="/find-order">My order</a> with your order number and email.</p></div>` });

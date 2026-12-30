@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS orders (
   created_at timestamptz NOT NULL DEFAULT now(),
   paid_at timestamptz, done_at timestamptz
 );
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS card_session text NOT NULL DEFAULT ''; -- Stripe payment page
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS card_intent text NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS card_paid boolean NOT NULL DEFAULT false;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS card_refunded boolean NOT NULL DEFAULT false;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS card_test boolean NOT NULL DEFAULT false;
 -- Title and price are copied here so old orders stay correct if a listing changes.
 CREATE TABLE IF NOT EXISTS order_items (
   order_id integer NOT NULL REFERENCES orders(id) ON DELETE CASCADE,

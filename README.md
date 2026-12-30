@@ -57,11 +57,22 @@ Back up the database now and then: `pg_dump "$DATABASE_URL" > backup.sql`
 
 1. The buyer checks out. Their items go on hold so nobody else can buy them.
 2. They pay through your PayPal.me link, with the exact total filled in, and press "I've paid".
-3. **You check PayPal** and press "I see the payment". PayPal.me does not tell the shop when money arrives, so this step is by hand.
+3. **For PayPal orders, you check PayPal** and press "I see the payment". PayPal.me does not tell the shop when money arrives, so this step is by hand.
 4. For shipping, the order page opens USPS Click-N-Ship and gives you copy buttons for the address. Buy the label there and paste the tracking number back. The buyer sees it on their order page.
 5. For an unpaid order, press "Cancel order" to put the items back on sale. Nothing is released automatically, because the shop can't tell whether someone paid.
 
 The shop does not send emails. Check Orders, or watch for PayPal's own payment emails.
+
+## Cards, Apple Pay and Google Pay
+
+Card payments run on [Stripe](https://stripe.com). Buyers pay on Stripe's page, and the order changes to "Paid" by itself.
+
+1. Make a Stripe account. Choose "Individual / sole proprietor" if you have no company.
+2. Copy the **test** secret key (`sk_test_`) from https://dashboard.stripe.com/test/apikeys, add it in Vercel as `STRIPE_SECRET_KEY`, and redeploy.
+3. Buy something with the test card 4242 4242 4242 4242, any future date and any CVC. The order should show "Paid with a TEST card".
+4. Finish Stripe's setup (bank account and ID), swap in the **live** key (`sk_live_`), and redeploy.
+
+Never put a secret key in the code or share it. "Cancel and refund the card" on an order sends the full amount back. For partial refunds or returns after shipping, use the Stripe dashboard. Stripe's smallest charge is 50 cents. A PayPal.me link still works as a second choice; those payments are confirmed by hand.
 
 ## USPS labels
 

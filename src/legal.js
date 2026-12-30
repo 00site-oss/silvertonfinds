@@ -5,20 +5,20 @@ const UPDATED = 'December 29, 2026';
 
 const contact = (s) => s.contact_email
   ? html`email <a href="mailto:${s.contact_email}">${s.contact_email}</a>`
-  : html`message the seller through PayPal`;
+  : html`reply to your payment receipt`;
 
 const privacy = (s) => html`<div class="wrap narrow page legal"><h1>Privacy policy</h1><p class="fine">In effect from ${UPDATED}</p>
 <p>${s.store_name} is a small online garage sale in Silverton, Oregon. We collect only what we need to sell you something and get it to you. We don’t sell your information, show ads, or follow you around the web.</p>
 <h2>What we collect</h2>
 <ul><li><b>When you order:</b> your name, email, what you bought and what you paid. If we’re mailing it, your address. If you choose to give them, your phone number and a note.</li>
 <li><b>When you use the site:</b> your internet address, used to stop password guessing and fake orders. We clear these out regularly, usually within hours. Our hosting company also keeps its own logs for a time.</li></ul>
-<p>We never see your card or bank details. You pay on PayPal’s website, not here.</p>
+<p>We never see your card or bank details. You pay on Stripe’s or PayPal’s website, not here.</p>
 <h2>Cookies</h2>
 <p>We use one cookie for shoppers. It remembers what’s in your cart for up to 14 days. The owner’s login uses another. There are no advertising or analytics cookies.</p>
 <h2>How we use it</h2>
 <p>To hold your items, match your payment, mail or hand over your order, answer you, handle problems, keep sales records and prevent fraud. We don’t send marketing emails.</p>
 <h2>Who else handles it</h2>
-<ul><li><b>PayPal</b> takes your payment under its own privacy policy, and tells us who paid.</li>
+<ul><li><b>Stripe or PayPal</b>, whichever you choose, takes your payment under its own privacy policy, and tells us who paid. We send Stripe your email and what you’re buying. These companies may use their own cookies on their own pages.</li>
 <li><b>USPS</b> gets your name and address, and may get your email, to deliver and track your box. We may buy the label through <b>Shippo</b>, a shipping company, which then gets your name and address too.</li>
 <li><b>Our website and database hosts</b> store the site and its orders for us.</li>
 <li><b>Authorities</b>, if the law requires it.</li></ul>
@@ -43,7 +43,7 @@ const terms = (s) => html`<div class="wrap narrow page legal"><h1>Terms of servi
 <p>Before using an older item, especially anything for children or anything electrical, check it over and look for recalls at <a href="https://www.cpsc.gov/Recalls" rel="noopener noreferrer">cpsc.gov</a>.</p>
 <h2>Orders and payment</h2>
 <ul><li>Checking out puts your items on hold. The sale is final on our side once we confirm your payment.</li>
-<li>Pay the full amount through PayPal, with your order number in the note. If you don’t pay within a day, we may cancel the order and put the items back on sale.</li>
+<li>Pay the full amount by card or PayPal. With PayPal, put your order number in the note. If you don’t pay within a day, we may cancel the order and put the items back on sale.</li>
 <li>If we made an obvious mistake in a price or listing, or can’t supply an item, we may cancel the order. We’ll refund everything you paid for it.</li></ul>
 <h2>Shipping</h2>
 <p>We mail within the United States by USPS. We’ll ship within 30 days of your payment. If we can’t, we’ll tell you, and you can choose to wait or cancel for a full refund. Delivery times after that are up to USPS. If your box is lost or arrives damaged, tell us and keep the packaging so we can help sort it out.</p>
@@ -51,7 +51,7 @@ const terms = (s) => html`<div class="wrap narrow page legal"><h1>Terms of servi
 <p>Pickup in Silverton is free. We’ll agree on a time and place by email. If you haven’t collected a paid order within 30 days and we can’t reach you, we may cancel it and refund you.</p>
 <h2>Returns</h2>
 <p class="keep">${s.returns_info}</p>
-<p>You may also have rights under PayPal’s own buyer protection rules.</p>
+<p>You may also have rights under your card company’s or PayPal’s own buyer protection rules.</p>
 <h2>What we don’t promise</h2>
 <p>Apart from our description of the item and the returns promise above, items are sold “as is”, without other warranties, as far as the law allows. As far as the law allows, the most we owe you for a problem with an order is what you paid for it, including shipping. Nothing here takes away rights the law gives you that can’t be waived.</p>
 <h2>Using the site</h2>

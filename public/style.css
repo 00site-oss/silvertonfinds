@@ -2,7 +2,7 @@
 @font-face{font-family:Cabin;src:url(/fonts/cabin.woff2) format("woff2");font-weight:400 700;font-display:swap}
 :root{--fir:#17402f;--fir-2:#24573f;--creek:#cfe6e3;--mist:#eef5f3;--paint:#fff;--roof:#8f2f27;--line:#c3d3ce;--soft:#4b6358;
 --yellow:#ffd23f;--pink:#ff9ec4;--blue:#8fd0ff;--orange:#ff9d4d;color-scheme:light}
-*{box-sizing:border-box}
+*{box-sizing:border-box}[hidden]{display:none!important}
 html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--mist);color:var(--fir);font:400 1.0625rem/1.5 Cabin,system-ui,sans-serif;display:flex;flex-direction:column;min-height:100vh}
 main{flex:1}
@@ -107,7 +107,7 @@ fieldset{border:0;padding:0;margin:0 0 1.6rem;min-width:0}legend{font:800 1.3rem
 .sum{grid-template-columns:1fr auto;margin:1.4rem 0}.sum dt{color:inherit}.sum dd{text-align:right;font-variant-numeric:tabular-nums}.sum dt:last-of-type,.sum dd:last-of-type{font-weight:700;font-size:1.3rem;border-top:3px solid var(--fir);padding-top:.5rem;margin-right:0}.sum dt:last-of-type{margin-right:-1.4rem}
 .lines li{display:flex;align-items:center;gap:1rem;padding:.8rem 0;border-bottom:2px solid var(--line)}.lines img,.lines .nophoto{width:76px;height:76px;object-fit:cover;background:#fff;flex:none}.lines li>div{flex:1;min-width:0}.lines li>div>a{font-weight:600}.lines small{display:block}.lines .linkish{font-size:.95rem}.lines .ptag{flex:none;font-size:1.1rem}
 .steps{padding-left:1.4rem}.steps li{margin:0 0 1.4rem;padding-left:.4rem}.steps li::marker{font-weight:700}.steps form{margin-top:.7rem}.steps .btn{margin-top:.6rem}
-.ordno{font-weight:700;margin:0 0 .3rem}.keep{white-space:pre-line}
+.or{margin-top:2.2rem}h1+form{margin-top:1.4rem}.ordno{font-weight:700;margin:0 0 .3rem}.keep{white-space:pre-line}
 
 /* footer: a campsite under the stars */
 .foot{position:relative;background:linear-gradient(#0d2536,rgba(13,37,54,0) 16rem),#0d2536 url(/night.svg) bottom center/max(100%,1500px) auto no-repeat;color:#fff;padding-bottom:clamp(330px,27vw,520px)}
