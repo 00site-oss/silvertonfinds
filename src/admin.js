@@ -20,7 +20,7 @@ const cookieOpts = (req) => ({ httpOnly: true, sameSite: 'lax', secure: req.secu
 const loginPage = (req, res, error) => page(req, res, { title: 'Owner login', admin: false, body: html`<div class="wrap narrow page"><h1>Owner login</h1>
 ${error && html`<p class="note bad" role="alert">${error}</p>`}<form method="post" action="/admin/login" class="stack"><label class="f">Password<input type="password" name="password" required autocomplete="current-password" autofocus></label><button class="btn btn-big">Log in</button></form></div>` });
 r.get('/login', (req, res) => loginPage(req, res));
-r.post('/login', rateLimit({ store: new db.HitStore('login'), windowMs: 15 * 60_000, limit: 8, skipSuccessfulRequests: true, legacyHeaders: false, message: 'Too many tries. Wait 15 minutes and try again.' }), async (req, res) => {
+r.post('/login', rateLimit({ store: new db.HitStore('login'), windowMs: 15 * 60_000, limit: 8, validate: { forwardedHeader: false }, skipSuccessfulRequests: true, legacyHeaders: false, message: 'Too many tries. Wait 15 minutes and try again.' }), async (req, res) => {
   if (!crypto.timingSafeEqual(sha(req.body.password), sha(process.env.ADMIN_PASSWORD))) { res.status(401); return loginPage(req, res, 'That password isn’t right.'); }
   const token = crypto.randomBytes(32).toString('base64url');
   await q(`INSERT INTO admin_sessions VALUES ($1, now() + interval '30 days')`, [sha(token + process.env.ADMIN_PASSWORD).toString('hex')]);
@@ -80,7 +80,7 @@ ${locked && html`<p class="note">This item is ${i.status === 'sold' ? 'sold' : '
   <p class="fine">Up to 6. The first photo is the one shoppers see. Backgrounds are removed for you.</p>
   <label class="f">Tell the AI anything it can’t see (optional)<input data-hint maxlength="300" placeholder="Works great, missing one knob"></label>
   <button type="button" class="btn btn-wide" data-describe ${!ai.enabled() && html`disabled`}>Fill it out from the photo</button>
-  ${!ai.enabled() && html`<p class="fine">AI writing is off. Add a free OPENROUTER_API_KEY to turn it on (the README shows how). You can still type the details.</p>`}
+  ${!ai.enabled() && html`<p class="fine">AI writing is off. Add a free GEMINI_API_KEY to turn it on (the README shows how). You can still type the details.</p>`}
   <p class="aimsg" role="status" data-status></p></div>
 <div class="fields">
   <label class="f">Title<input name="title" required maxlength="120" value="${i.title || ''}"></label>
@@ -156,15 +156,16 @@ r.post('/api/photos', upload.single('photo'), async (req, res) => {
   const [p] = await q('INSERT INTO photos (full_jpg, thumb_jpg, cutout) VALUES ($1, $2, $3) RETURNING id', [full, thumb, cutout]);
   res.json({ id: p.id, cutout });
 });
-r.post('/api/describe', rateLimit({ store: new db.HitStore('ai'), windowMs: 3600_000, limit: 200, legacyHeaders: false, message: { error: 'That’s a lot of photos. Wait a bit and try again.' } }), async (req, res) => {
-  if (!ai.enabled()) throw fail('AI writing is off. Add a free OPENROUTER_API_KEY to turn it on.');
+r.post('/api/describe', rateLimit({ store: new db.HitStore('ai'), windowMs: 3600_000, limit: 200, validate: { forwardedHeader: false }, legacyHeaders: false, message: { error: 'That’s a lot of photos. Wait a bit and try again.' } }), async (req, res) => {
+  if (!ai.enabled()) throw fail('AI writing is off. Add a free GEMINI_API_KEY to turn it on.');
   const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).filter((x) => UUID.test(x)).slice(0, 4);
   const rows = await q('SELECT full_jpg FROM photos WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids]);
   if (!rows.length) throw fail('Add a photo first.');
   try { res.json(await ai.describe(await Promise.all(rows.map((x) => sharp(x.full_jpg).flatten({ background: '#fff' }).resize(1024, 1024, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer())), field(req.body, 'hint', 300))); } catch (e) {
     console.error('AI error:', e.message);
-    throw fail(e.status === 401 || e.status === 403 ? 'The AI key isn’t valid. Check it in your settings and redeploy.' : e.status === 402 ? 'The AI account is out of credit.'
-      : e.status === 429 ? 'The free AI is busy or you’ve used today’s free turns. Try again in a minute, or type the details yourself.' : 'The AI couldn’t read that photo. Try again, or type the details yourself.', 422);
+    const own = process.env.GEMINI_API_KEY ? 'Wait a minute and try again, or type the details yourself.' : 'For your own free allowance, add a GEMINI_API_KEY (the README shows how). Until then, try again later or type the details yourself.';
+    throw fail(e.status === 429 ? `The free AI is full right now. Your photo is fine. ${own}` : e.status === 401 ? 'The AI key isn’t valid. Check it in Vercel, then redeploy.' : e.status === 402 ? 'The AI account is out of credit.'
+      : `The AI didn’t answer. Your photo is fine. ${own}`, 422);
   }
 });
 

@@ -5,7 +5,7 @@ An online garage sale for Silverton, Oregon. Photos, items and orders all live i
 ## Try it on your computer
 
 1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and open it.
-2. In this folder, copy `.env.example` to a new file named `.env`. Set `ADMIN_PASSWORD` (10 or more characters) and `OPENROUTER_API_KEY` (free, see below).
+2. In this folder, copy `.env.example` to a new file named `.env`. Set `ADMIN_PASSWORD` (10 or more characters) and `GEMINI_API_KEY` (free, see below).
 3. Open a terminal in this folder and run `docker compose up --build`
 4. Visit http://localhost:3000. Your owner page is http://localhost:3000/admin
 
@@ -24,7 +24,7 @@ To see it filled with sample items, log in as the owner and press "Add 8 sample 
 1. In Vercel, open the project, go to **Storage**, and add **Neon** (PostgreSQL). Connect it to this project. That fills in `DATABASE_URL`.
 2. Go to **Settings > Environment Variables** and add:
    - `ADMIN_PASSWORD`: your owner password, 10 or more characters
-   - `OPENROUTER_API_KEY`: your free AI key
+   - `GEMINI_API_KEY`: your free AI key
    - `SITE_URL`: your web address, such as `https://silvertonfinds.vercel.app`
 3. Go to **Deployments** and redeploy. New settings only apply to new deployments.
 
@@ -34,9 +34,14 @@ If a setting is missing, the site shows a page that names it.
 
 ## The free AI
 
-Listings are written by **Gemma 4**, an open model, through [OpenRouter](https://openrouter.ai). Make an account and a free key at https://openrouter.ai/keys. The free plan has a daily limit on requests. If one free model is busy, the shop tries the next. The free list changes: set `FREE_AI_MODELS` (comma separated) to use other models.
+Listings are written by **Gemma 4**, an open model, on Google AI Studio's free plan.
 
-Photos sent to a free model go to an outside company, so keep people, mail and documents out of the picture. To keep everything on your own computer, run Ollama and set `AI_BASE_URL` (see `.env.example`).
+1. Sign in at https://aistudio.google.com/apikey with a Google account and make a key. No card is needed.
+2. Add it as `GEMINI_API_KEY` and redeploy.
+
+`OPENROUTER_API_KEY` is an optional backup. Its free models share one pool with everyone, so they are often full.
+
+Google may use photos sent on the free plan to improve its products, and people may review them. Keep people, mail and documents out of the picture. To keep everything on your own computer, run Ollama and set `AI_BASE_URL` (see `.env.example`).
 
 The AI suggests; you decide. Check every title, description and price before publishing.
 

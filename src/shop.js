@@ -168,7 +168,7 @@ ${!c.items.length ? html`<div class="empty"><p>Your cart is empty.</p><a class="
 }
 r.get('/cart', (req, res) => cartPage(req, res));
 
-const slow = (name, limit, minutes) => rateLimit({ store: new db.HitStore(name), windowMs: minutes * 60_000, limit, standardHeaders: 'draft-7', legacyHeaders: false, message: 'Too many tries. Wait a few minutes and try again.' });
+const slow = (name, limit, minutes) => rateLimit({ store: new db.HitStore(name), validate: { forwardedHeader: false }, windowMs: minutes * 60_000, limit, standardHeaders: 'draft-7', legacyHeaders: false, message: 'Too many tries. Wait a few minutes and try again.' });
 
 r.post('/checkout', slow('checkout', 12, 60), async (req, res) => {
   const b = req.body;

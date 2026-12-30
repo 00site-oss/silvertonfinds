@@ -1,7 +1,8 @@
 const { Pool } = require('pg');
 const SCHEMA = require('./schema');
 
-const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+// "require" already means full checking in this driver; saying so plainly keeps its warning out of the logs.
+const url = (process.env.DATABASE_URL || process.env.POSTGRES_URL || '').replace(/([?&]sslmode=)(require|prefer|verify-ca)\b/, '$1verify-full');
 const pool = new Pool({ connectionString: url, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 pool.on('error', (e) => console.error('Database connection error:', e.message));
 const q = async (sql, params) => (await pool.query(sql, params)).rows;

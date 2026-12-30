@@ -1,11 +1,20 @@
 const { CATEGORIES, CONDITIONS } = require('./html');
 
-// Which AI writes the listings:
-//   1. OPENROUTER_API_KEY  free, open models (Gemma 4, then Nemotron if Gemma is busy)
-//   2. AI_BASE_URL         any OpenAI-style server you run yourself, such as Ollama
-//   3. ANTHROPIC_API_KEY   Claude, paid per use
-const FREE_MODELS = (process.env.FREE_AI_MODELS || 'google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-super-vl:free').split(',').map((m) => m.trim());
-const enabled = () => Boolean(process.env.OPENROUTER_API_KEY || process.env.AI_BASE_URL || process.env.ANTHROPIC_API_KEY);
+// Which AI writes the listings, tried in this order:
+//   1. GEMINI_API_KEY      Gemma 4 (open model) from Google, with your own free allowance
+//   2. OPENROUTER_API_KEY  free open models on a pool shared with everyone, so often busy
+//   3. AI_BASE_URL         any OpenAI-style server you run yourself, such as Ollama
+//   4. ANTHROPIC_API_KEY   Claude, paid per use, only when none of the above is set
+const list = (v) => v.split(',').map((m) => m.trim()).filter(Boolean);
+function openChoices() {
+  const e = process.env; const out = [];
+  const add = (name, base, key, models) => { for (const model of list(models)) out.push({ name, base: base.replace(/\/$/, ''), key, model }); };
+  if (e.GEMINI_API_KEY) add('Google', e.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai', e.GEMINI_API_KEY, e.GEMINI_MODELS || 'gemma-4-31b-it,gemma-4-26b-a4b-it');
+  if (e.OPENROUTER_API_KEY) add('OpenRouter', e.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1', e.OPENROUTER_API_KEY, e.FREE_AI_MODELS || 'nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,google/gemma-4-31b-it:free');
+  if (e.AI_BASE_URL) add('Your server', e.AI_BASE_URL, e.AI_API_KEY, e.AI_MODEL || 'gemma4');
+  return out;
+}
+const enabled = () => openChoices().length > 0 || Boolean(process.env.ANTHROPIC_API_KEY);
 
 const SYSTEM = `You write listings for a small-town online garage sale in Silverton, Oregon. You are given photos of ONE listing (a single item, or a lot sold together).
 
@@ -36,35 +45,49 @@ const schema = {
 
 const noteText = (note) => (note ? `Seller's note: ${note}` : 'No note from the seller.');
 
+// Finds the listing in the reply, even if the model wrapped it in thinking or extra words.
+function readListing(text) {
+  const t = String(text || '').replace(/<(think|thought)>[\s\S]*?<\/\1>/gi, '');
+  const end = t.lastIndexOf('}');
+  for (let i = t.indexOf('{'); i >= 0 && i < end; i = t.indexOf('{', i + 1)) {
+    try { const d = JSON.parse(t.slice(i, end + 1)); if (d.title && Number(d.price) > 0) return d; } catch { /* try the next one */ }
+  }
+  throw new Error('the answer had no usable title and price');
+}
+
 async function askOpenModel(jpegs, note) {
-  const free = Boolean(process.env.OPENROUTER_API_KEY);
-  const base = free ? process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1' : process.env.AI_BASE_URL.replace(/\/$/, '');
-  const models = free ? FREE_MODELS : [process.env.AI_MODEL || 'gemma4'];
-  const key = free ? process.env.OPENROUTER_API_KEY : process.env.AI_API_KEY;
-  let last;
-  for (const model of models) { // free models get busy, so try the next one
+  const dead = new Set(); const codes = []; let last;
+  const stop = Date.now() + 150_000;
+  for (const c of openChoices()) {
+    if (dead.has(c.name) || Date.now() > stop) continue;
     try {
-      const res = await fetch(`${base}/chat/completions`, {
-        method: 'POST', signal: AbortSignal.timeout(45_000),
-        headers: { 'content-type': 'application/json', ...(key && { authorization: `Bearer ${key}` }), 'x-title': 'Silverton Finds' },
-        body: JSON.stringify({ model, max_tokens: 3000, temperature: 0.3, messages: [
-          { role: 'system', content: `${SYSTEM}\n\nReply with one JSON object and nothing else. It must match this JSON Schema:\n${JSON.stringify(schema)}` },
-          { role: 'user', content: [{ type: 'text', text: noteText(note) }, ...jpegs.map((b) => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b.toString('base64')}` } }))] },
-        ] }),
+      const res = await fetch(`${c.base}/chat/completions`, {
+        method: 'POST', signal: AbortSignal.timeout(60_000),
+        headers: { 'content-type': 'application/json', ...(c.key && { authorization: `Bearer ${c.key}` }) },
+        // One plain user message, because some free hosts refuse system messages and extra options.
+        body: JSON.stringify({ model: c.model, max_tokens: 6000, messages: [{ role: 'user', content: [
+          { type: 'text', text: `${SYSTEM}\n\n${noteText(note)}\n\nReply with one JSON object and nothing else. It must match this JSON Schema:\n${JSON.stringify(schema)}` },
+          ...jpegs.map((b) => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b.toString('base64')}` } })),
+        ] }] }),
       });
-      const body = await res.json().catch(() => ({}));
-      const code = body.error?.code || res.status;
-      if (!res.ok || body.error) throw Object.assign(new Error(`${model}: ${body.error?.message || res.status}`), { status: Number(code) || 502 });
-      const text = body.choices?.[0]?.message?.content || '';
-      const json = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1);
-      const d = JSON.parse(json);
-      if (!d.title || !(Number(d.price) > 0)) throw new Error(`${model}: answer had no title or price`);
-      return d;
+      let body = await res.json().catch(() => ({}));
+      if (Array.isArray(body)) [body] = body; // Google wraps its errors in a list
+      const err = body?.error || body?.choices?.[0]?.error;
+      if (!res.ok || err) {
+        const why = err?.metadata?.raw || err?.message || 'no details';
+        throw Object.assign(new Error(typeof why === 'string' ? why : JSON.stringify(why)), { status: Number(err?.code) || res.status });
+      }
+      return readListing(body.choices?.[0]?.message?.content);
     } catch (e) {
-      last = e; console.error('AI try failed:', e.message);
-      if (e.status === 401 || e.status === 402 || e.status === 403) break;
+      const bad = e.status === 401 || e.status === 402 || e.status === 403 || /api key not valid/i.test(e.message);
+      if (bad) { dead.add(c.name); if (e.status !== 402) e.status = 401; }
+      codes.push(e.status || 0); last = e;
+      console.error(`AI try failed: ${c.name} ${c.model} (${e.status || e.name}): ${e.message.slice(0, 400)}`);
     }
   }
+  // Report the cause the owner can act on: a full free pool beats whatever the last try said.
+  last ||= new Error('ran out of time');
+  if (codes.includes(429)) last.status = 429; else if (codes.includes(401)) last.status = 401;
   throw last;
 }
 
@@ -84,7 +107,7 @@ async function askClaude(jpegs, note) {
 }
 
 async function describe(jpegs, note) {
-  const d = await (process.env.OPENROUTER_API_KEY || process.env.AI_BASE_URL ? askOpenModel : askClaude)(jpegs, note);
+  const d = await (openChoices().length ? askOpenModel : askClaude)(jpegs, note);
   const cents = (n) => Math.min(9999900, Math.max(25, Math.round((Number(n) || 1) * 4) * 25));
   return {
     title: String(d.title).slice(0, 120), description: String(d.description || '').slice(0, 3000),
