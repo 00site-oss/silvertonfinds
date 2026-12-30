@@ -39,6 +39,8 @@ Listings are written by **Gemma 4**, an open model, on Google AI Studio's free p
 1. Sign in at https://aistudio.google.com/apikey with a Google account and make a key. No card is needed.
 2. Add it as `GEMINI_API_KEY` and redeploy.
 
+If Gemma is overloaded, the shop uses Google's Gemini Flash-Lite with the same key. It is free too, but not an open model. To use open models only, set `GEMINI_MODELS` to `gemma-4-31b-it,gemma-4-26b-a4b-it`.
+
 `OPENROUTER_API_KEY` is an optional backup. Its free models share one pool with everyone, so they are often full.
 
 Google may use photos sent on the free plan to improve its products, and people may review them. Keep people, mail and documents out of the picture. To keep everything on your own computer, run Ollama and set `AI_BASE_URL` (see `.env.example`).

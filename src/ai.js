@@ -1,7 +1,8 @@
 const { CATEGORIES, CONDITIONS } = require('./html');
 
 // Which AI writes the listings, tried in this order:
-//   1. GEMINI_API_KEY      Gemma 4 (open model) from Google, with your own free allowance
+//   1. GEMINI_API_KEY      Gemma 4 (open model) from Google, with your own free allowance. When Gemma is
+//                          overloaded, Gemini Flash-Lite steps in: free and quick, but not an open model
 //   2. OPENROUTER_API_KEY  free open models on a pool shared with everyone, so often busy
 //   3. AI_BASE_URL         any OpenAI-style server you run yourself, such as Ollama
 //   4. ANTHROPIC_API_KEY   Claude, paid per use, only when none of the above is set
@@ -9,7 +10,7 @@ const list = (v) => v.split(',').map((m) => m.trim()).filter(Boolean);
 function openChoices() {
   const e = process.env; const out = [];
   const add = (name, base, key, models) => { for (const model of list(models)) out.push({ name, base: base.replace(/\/$/, ''), key, model }); };
-  if (e.GEMINI_API_KEY) add('Google', e.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai', e.GEMINI_API_KEY, e.GEMINI_MODELS || 'gemma-4-31b-it,gemma-4-26b-a4b-it');
+  if (e.GEMINI_API_KEY) add('Google', e.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai', e.GEMINI_API_KEY, e.GEMINI_MODELS || 'gemma-4-31b-it,gemma-4-26b-a4b-it,gemini-3.5-flash-lite');
   if (e.OPENROUTER_API_KEY) add('OpenRouter', e.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1', e.OPENROUTER_API_KEY, e.FREE_AI_MODELS || 'nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,google/gemma-4-31b-it:free');
   if (e.AI_BASE_URL) add('Your server', e.AI_BASE_URL, e.AI_API_KEY, e.AI_MODEL || 'gemma4');
   return out;
@@ -57,12 +58,12 @@ function readListing(text) {
 
 async function askOpenModel(jpegs, note) {
   const dead = new Set(); const codes = []; let last;
-  const stop = Date.now() + 150_000;
+  const stop = Date.now() + 100_000;
   for (const c of openChoices()) {
     if (dead.has(c.name) || Date.now() > stop) continue;
     try {
       const res = await fetch(`${c.base}/chat/completions`, {
-        method: 'POST', signal: AbortSignal.timeout(60_000),
+        method: 'POST', signal: AbortSignal.timeout(c.name === 'Your server' ? 120_000 : 25_000),
         headers: { 'content-type': 'application/json', ...(c.key && { authorization: `Bearer ${c.key}` }) },
         // One plain user message, because some free hosts refuse system messages and extra options.
         body: JSON.stringify({ model: c.model, max_tokens: 6000, messages: [{ role: 'user', content: [
@@ -87,7 +88,7 @@ async function askOpenModel(jpegs, note) {
   }
   // Report the cause the owner can act on: a full free pool beats whatever the last try said.
   last ||= new Error('ran out of time');
-  if (codes.includes(429)) last.status = 429; else if (codes.includes(401)) last.status = 401;
+  if (codes.includes(429) || codes.includes(503)) last.status = 429; else if (codes.includes(401)) last.status = 401;
   throw last;
 }
 
