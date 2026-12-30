@@ -1,0 +1,50 @@
+CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value text NOT NULL);
+CREATE TABLE IF NOT EXISTS admin_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS items (
+  id serial PRIMARY KEY,
+  title text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  category text NOT NULL DEFAULT 'Other',
+  condition text NOT NULL DEFAULT 'Good',
+  price_cents integer NOT NULL CHECK (price_cents > 0),
+  weight_oz integer NOT NULL DEFAULT 16 CHECK (weight_oz > 0),
+  pickup_only boolean NOT NULL DEFAULT false,
+  status text NOT NULL DEFAULT 'available' CHECK (status IN ('available','reserved','sold','hidden')),
+  is_demo boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS items_status_idx ON items (status, created_at DESC);
+CREATE TABLE IF NOT EXISTS photos (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  item_id integer REFERENCES items(id) ON DELETE CASCADE,
+  position integer NOT NULL DEFAULT 0,
+  full_jpg bytea NOT NULL,
+  thumb_jpg bytea NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS photos_item_idx ON photos (item_id, position);
+CREATE SEQUENCE IF NOT EXISTS order_number_seq START 1001;
+CREATE TABLE IF NOT EXISTS orders (
+  id serial PRIMARY KEY,
+  number text NOT NULL UNIQUE DEFAULT 'SIL-' || nextval('order_number_seq'),
+  token text NOT NULL UNIQUE,
+  status text NOT NULL DEFAULT 'awaiting_payment'
+    CHECK (status IN ('awaiting_payment','payment_sent','paid','shipped','picked_up','cancelled')),
+  delivery text NOT NULL CHECK (delivery IN ('ship','pickup')),
+  name text NOT NULL, email text NOT NULL, phone text NOT NULL DEFAULT '',
+  address1 text NOT NULL DEFAULT '', address2 text NOT NULL DEFAULT '',
+  city text NOT NULL DEFAULT '', state text NOT NULL DEFAULT '', zip text NOT NULL DEFAULT '',
+  note text NOT NULL DEFAULT '',
+  items_cents integer NOT NULL, shipping_cents integer NOT NULL, total_cents integer NOT NULL,
+  weight_oz integer NOT NULL,
+  tracking text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  paid_at timestamptz, done_at timestamptz
+);
+-- Title and price are copied here so old orders stay correct if a listing changes.
+CREATE TABLE IF NOT EXISTS order_items (
+  order_id integer NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  item_id integer NOT NULL REFERENCES items(id),
+  title text NOT NULL, price_cents integer NOT NULL,
+  PRIMARY KEY (order_id, item_id)
+);

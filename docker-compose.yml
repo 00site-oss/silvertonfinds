@@ -1,0 +1,17 @@
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment: { POSTGRES_USER: garage, POSTGRES_PASSWORD: garage, POSTGRES_DB: garagesale }
+    volumes: ["dbdata:/var/lib/postgresql/data"]
+  shop:
+    build: .
+    restart: unless-stopped
+    depends_on: [db]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://garage:garage@db:5432/garagesale
+      PORT: "3000"
+    ports: ["3000:3000"]
+volumes:
+  dbdata:

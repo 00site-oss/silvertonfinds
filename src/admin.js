@@ -1,0 +1,248 @@
+const crypto = require('crypto');
+const multer = require('multer');
+const sharp = require('sharp');
+const { rateLimit } = require('express-rate-limit');
+const db = require('./db');
+const ai = require('./ai');
+const { html, exact, weight, sticker, CATEGORIES, CONDITIONS, STATUS, layout } = require('./html');
+const r = require('./router')();
+const { q } = db;
+
+const fail = (m, status = 400) => Object.assign(new Error(m), { status });
+const field = (b, k, max) => String(b[k] ?? '').trim().slice(0, max);
+const sha = (x) => crypto.createHash('sha256').update(String(x)).digest();
+const page = async (req, res, o) => res.set('Cache-Control', 'no-store').send(layout({ admin: true, ...o, s: o.s || await db.settings() }));
+const COOKIE = 'owner';
+const cookieOpts = (req) => ({ httpOnly: true, sameSite: 'lax', secure: req.secure, path: '/admin' });
+
+// ---------- login ----------
+const loginPage = (req, res, error) => page(req, res, { title: 'Owner login', admin: false, body: html`<div class="wrap narrow page"><h1>Owner login</h1>
+${error && html`<p class="note bad" role="alert">${error}</p>`}<form method="post" action="/admin/login" class="stack"><label class="f">Password<input type="password" name="password" required autocomplete="current-password" autofocus></label><button class="btn btn-big">Log in</button></form></div>` });
+r.get('/login', (req, res) => loginPage(req, res));
+r.post('/login', rateLimit({ windowMs: 15 * 60_000, limit: 8, skipSuccessfulRequests: false, legacyHeaders: false, message: 'Too many tries. Wait 15 minutes and try again.' }), async (req, res) => {
+  if (!crypto.timingSafeEqual(sha(req.body.password), sha(process.env.ADMIN_PASSWORD))) { res.status(401); return loginPage(req, res, 'That password isn’t right.'); }
+  const token = crypto.randomBytes(32).toString('base64url');
+  await q(`INSERT INTO admin_sessions VALUES ($1, now() + interval '30 days')`, [sha(token + process.env.ADMIN_PASSWORD).toString('hex')]);
+  res.cookie(COOKIE, token, { ...cookieOpts(req), maxAge: 30 * 864e5 });
+  res.redirect(303, '/admin');
+});
+// Changing ADMIN_PASSWORD logs every device out, because the password is part of the hash.
+const sessionHash = (req) => sha((req.cookies[COOKIE] || '') + process.env.ADMIN_PASSWORD).toString('hex');
+r.use(async (req, res, next) => {
+  try {
+    const ok = req.cookies[COOKIE] && (await q('SELECT 1 FROM admin_sessions WHERE token_hash = $1 AND expires_at > now()', [sessionHash(req)])).length;
+    if (ok) return next();
+    if (req.path.startsWith('/api')) return res.status(401).json({ error: 'You were logged out. Reload the page and log in.' });
+    res.redirect(303, '/admin/login');
+  } catch (e) { next(e); }
+});
+r.post('/logout', async (req, res) => {
+  await q('DELETE FROM admin_sessions WHERE token_hash = $1', [sessionHash(req)]);
+  res.clearCookie(COOKIE, cookieOpts(req)).redirect(303, '/admin/login');
+});
+
+// ---------- items ----------
+r.get('/', async (req, res) => {
+  const s = await db.settings();
+  const tabs = { available: 'For sale', reserved: 'On hold', sold: 'Sold', hidden: 'Hidden' };
+  const tab = tabs[req.query.show] ? req.query.show : 'available';
+  const counts = Object.fromEntries((await q('SELECT status, count(*)::int AS n FROM items GROUP BY status')).map((x) => [x.status, x.n]));
+  const items = await q(`SELECT i.*, (SELECT id FROM photos p WHERE p.item_id = i.id ORDER BY position LIMIT 1) AS photo FROM items i WHERE status = $1 ORDER BY created_at DESC, id DESC LIMIT 300`, [tab]);
+  const [todo] = await q(`SELECT count(*) FILTER (WHERE status = 'payment_sent')::int AS check, count(*) FILTER (WHERE status = 'paid')::int AS send FROM orders`);
+  await page(req, res, { s, title: 'Items', body: html`<div class="wrap page">
+${!s.paypal && html`<p class="note bad">Buyers can’t pay yet. <a href="/admin/settings">Add your PayPal.me name in Settings</a>.</p>`}
+${(todo.check > 0 || todo.send > 0) && html`<p class="note"><a href="/admin/orders">${[todo.check && `${todo.check} payment${todo.check > 1 ? 's' : ''} to check`, todo.send && `${todo.send} order${todo.send > 1 ? 's' : ''} to hand over or mail`].filter(Boolean).join(' and ')}</a></p>`}
+<div class="headrow"><h1>Items</h1><a class="btn btn-big" href="/admin/new">Add an item</a></div>
+<nav class="cats" aria-label="Item status">${Object.entries(tabs).map(([k, v]) => html`<a href="/admin?show=${k}" ${k === tab && html`aria-current="true"`}>${v} ${counts[k] || 0}</a>`)}</nav>
+${items.length ? html`<ul class="lines">${items.map((i) => html`<li>${i.photo ? html`<img src="/photo/${i.photo}/thumb" alt="" loading="lazy">` : html`<span class="nophoto"></span>`}<div><a href="/admin/items/${i.id}">${i.title}</a>${i.is_demo && html`<span class="tag">Sample</span>`}<small>${i.category}, ${weight(i.weight_oz)}${i.pickup_only ? ', pickup only' : ''}</small></div>${sticker(i.price_cents)}</li>`)}</ul>`
+    : html`<div class="empty"><p>${tab === 'available' ? 'Nothing for sale yet. Take a photo of your first item.' : 'Nothing here.'}</p></div>`}</div>` });
+});
+
+const itemForm = async (req, res, i, error) => {
+  const s = await db.settings();
+  const photoIds = i.photo_ids || [];
+  const opts = (list, v) => list.map((c) => html`<option ${c === v && html`selected`}>${c}</option>`);
+  const locked = i.status === 'reserved' || i.status === 'sold';
+  if (error) res.status(400);
+  await page(req, res, { s, title: i.id ? 'Edit item' : 'Add an item', scripts: ['/admin.js'], body: html`<div class="wrap page"><h1>${i.id ? 'Edit item' : 'Add an item'}</h1>
+${error && html`<p class="note bad" role="alert">${error}</p>`}
+${locked && html`<p class="note">This item is ${i.status === 'sold' ? 'sold' : 'on hold for a buyer'}. Changes here won’t alter that order.</p>`}
+<form method="post" action="/admin/items${i.id ? `/${i.id}` : ''}" class="editor" data-editor>
+<div class="snap"><input type="hidden" name="photos" value="${photoIds.join(',')}"><div class="shots" data-shots></div>
+  <label class="btn btn-big btn-wide camera"><input type="file" accept="image/jpeg,image/png,image/webp" multiple data-camera><span>Take or choose photos</span></label>
+  <p class="fine">Up to 6. The first photo is the one shoppers see.</p>
+  <label class="f">Tell the AI anything it can’t see (optional)<input data-hint maxlength="300" placeholder="Works great, missing one knob"></label>
+  <button type="button" class="btn btn-wide" data-describe ${!ai.enabled() && html`disabled`}>Fill it out from the photo</button>
+  ${!ai.enabled() && html`<p class="fine">AI is off. Add ANTHROPIC_API_KEY to turn it on. You can still type the details.</p>`}
+  <p class="aimsg" role="status" data-status></p></div>
+<div class="fields">
+  <label class="f">Title<input name="title" required maxlength="120" value="${i.title || ''}"></label>
+  <label class="f">Description<textarea name="description" rows="5" maxlength="3000">${i.description || ''}</textarea></label>
+  <div class="two"><label class="f">Price in dollars<input name="price" required inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" value="${i.price ?? (i.price_cents ? (i.price_cents / 100).toFixed(2) : '')}"><small data-range></small></label>
+  <label class="f">Packed weight in ounces<input name="weight_oz" required inputmode="numeric" pattern="[0-9]+" value="${i.weight_oz || 16}"><small data-pounds>16 oz is 1 lb</small></label>
+  <label class="f">Category<select name="category">${opts(CATEGORIES, i.category || 'Other')}</select></label>
+  <label class="f">Condition<select name="condition">${opts(CONDITIONS, i.condition || 'Good')}</select></label></div>
+  <label class="check"><input type="checkbox" name="pickup_only" ${i.pickup_only && html`checked`}> Pickup only, don’t offer shipping</label>
+  ${!locked && html`<label class="check"><input type="checkbox" name="hidden" ${i.status === 'hidden' && html`checked`}> Keep hidden from shoppers for now</label>`}
+  <button class="btn btn-big">${i.id ? 'Save changes' : 'Put it on the table'}</button></div></form>
+${i.id && !locked && html`<form method="post" action="/admin/items/${i.id}/delete" data-confirm="Delete this item and its photos? This can’t be undone."><button class="linkish danger">Delete this item</button></form>`}</div>` });
+};
+r.get('/new', (req, res) => itemForm(req, res, {}));
+r.get('/items/:id(\\d{1,9})', async (req, res, next) => {
+  const [i] = await q('SELECT * FROM items WHERE id = $1', [req.params.id]);
+  if (!i) return next();
+  i.photo_ids = (await q('SELECT id FROM photos WHERE item_id = $1 ORDER BY position', [i.id])).map((p) => p.id);
+  return itemForm(req, res, i);
+});
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+async function save(req, res, id) {
+  const b = req.body;
+  const i = { id, title: field(b, 'title', 120), description: field(b, 'description', 3000), category: CATEGORIES.includes(b.category) ? b.category : 'Other',
+    condition: CONDITIONS.includes(b.condition) ? b.condition : 'Good', price: field(b, 'price', 12), weight_oz: parseInt(b.weight_oz, 10), pickup_only: b.pickup_only === 'on',
+    status: b.hidden === 'on' ? 'hidden' : 'available', photo_ids: String(b.photos || '').split(',').filter((x) => UUID.test(x)).slice(0, 6) };
+  const cents = /^\d{1,5}(\.\d{1,2})?$/.test(i.price) ? Math.round(+i.price * 100) : 0;
+  if (!i.title) return itemForm(req, res, i, 'Add a title.');
+  if (!cents) return itemForm(req, res, i, 'Enter a price like 3 or 2.50.');
+  if (!(i.weight_oz > 0 && i.weight_oz < 100000)) return itemForm(req, res, { ...i, weight_oz: 16 }, 'Enter the packed weight in ounces.');
+  await db.tx(async (t) => {
+    const vals = [i.title, i.description, i.category, i.condition, cents, i.weight_oz, i.pickup_only, i.status];
+    if (id) {
+      // A held or sold item keeps its status whatever the form says.
+      const done = await t(`UPDATE items SET title=$1, description=$2, category=$3, condition=$4, price_cents=$5, weight_oz=$6, pickup_only=$7,
+        status = CASE WHEN status IN ('reserved','sold') THEN status ELSE $8 END WHERE id=$9 RETURNING id`, [...vals, id]);
+      if (!done.length) throw fail('That item no longer exists.', 404);
+    } else [{ id: i.id }] = await t(`INSERT INTO items (title, description, category, condition, price_cents, weight_oz, pickup_only, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, vals);
+    await t('DELETE FROM photos WHERE item_id = $1 AND NOT (id = ANY($2::uuid[]))', [i.id, i.photo_ids]);
+    for (const [n, p] of i.photo_ids.entries()) await t('UPDATE photos SET item_id = $1, position = $2 WHERE id = $3 AND (item_id IS NULL OR item_id = $1)', [i.id, n, p]);
+  });
+  res.redirect(303, i.status === 'hidden' ? '/admin?show=hidden' : '/admin');
+}
+r.post('/items', (req, res) => save(req, res, null));
+r.post('/items/:id(\\d{1,9})', (req, res) => save(req, res, +req.params.id));
+r.post('/items/:id(\\d{1,9})/delete', async (req, res) => {
+  const [used] = await q('SELECT 1 FROM order_items WHERE item_id = $1 LIMIT 1', [req.params.id]);
+  if (used) await q(`UPDATE items SET status = 'hidden' WHERE id = $1 AND status = 'available'`, [req.params.id]); // kept for order history
+  else await q(`DELETE FROM items WHERE id = $1 AND status IN ('available','hidden')`, [req.params.id]);
+  res.redirect(303, '/admin');
+});
+
+// ---------- photos and AI ----------
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 6 } });
+r.post('/api/photos', upload.array('photos', 6), async (req, res) => {
+  if (!req.files?.length) throw fail('Choose a photo first.');
+  const ids = [];
+  for (const f of req.files) {
+    let full; let thumb;
+    try {
+      // Re-encoding also strips the GPS location phones hide inside photos.
+      const base = sharp(f.buffer, { limitInputPixels: 80e6 }).rotate().flatten({ background: '#fff' });
+      full = await base.clone().resize(1400, 1400, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+      thumb = await base.clone().resize(520, 520, { fit: 'cover' }).jpeg({ quality: 76 }).toBuffer();
+    } catch { throw fail('That photo couldn’t be read. Use a JPG or PNG.'); }
+    const [p] = await q('INSERT INTO photos (full_jpg, thumb_jpg) VALUES ($1, $2) RETURNING id', [full, thumb]);
+    ids.push(p.id);
+  }
+  res.json({ ids });
+});
+r.post('/api/describe', rateLimit({ windowMs: 3600_000, limit: 200, legacyHeaders: false, message: { error: 'That’s a lot of photos. Wait a bit and try again.' } }), async (req, res) => {
+  if (!ai.enabled()) throw fail('AI is off. Add ANTHROPIC_API_KEY to turn it on.');
+  const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).filter((x) => UUID.test(x)).slice(0, 4);
+  const rows = await q('SELECT full_jpg FROM photos WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids]);
+  if (!rows.length) throw fail('Add a photo first.');
+  try { res.json(await ai.describe(rows.map((x) => x.full_jpg), field(req.body, 'hint', 300))); } catch (e) {
+    console.error('AI error:', e.message);
+    throw fail(e.status === 401 ? 'The AI key isn’t valid. Check ANTHROPIC_API_KEY.' : e.status === 429 ? 'The AI is busy or out of credit. Try again in a minute.' : 'The AI couldn’t read that photo. Try again, or type the details yourself.', 422);
+  }
+});
+
+// ---------- orders ----------
+r.get('/orders', async (req, res) => {
+  const all = req.query.show === 'done';
+  const rows = await q(`SELECT o.*, (SELECT string_agg(title, ', ' ORDER BY item_id) FROM order_items WHERE order_id = o.id) AS what FROM orders o
+    WHERE status ${all ? '' : 'NOT'} IN ('shipped','picked_up','cancelled')
+    ORDER BY ${all ? 'id DESC' : `array_position(ARRAY['payment_sent','paid','awaiting_payment'], status), id`} LIMIT 300`);
+  await page(req, res, { title: 'Orders', body: html`<div class="wrap page"><h1>Orders</h1>
+<nav class="cats" aria-label="Order status"><a href="/admin/orders" ${!all && html`aria-current="true"`}>To do</a><a href="/admin/orders?show=done" ${all && html`aria-current="true"`}>Finished</a></nav>
+${rows.length ? html`<ul class="orders">${rows.map((o) => html`<li><a href="/admin/orders/${o.id}"><span><b>${o.number}</b> ${o.name}<small>${o.what}</small></span><span class="st st-${o.status}">${STATUS[o.status]}</span><span>${o.delivery === 'ship' ? 'Ship' : 'Pickup'}</span><b>${exact(o.total_cents)}</b></a></li>`)}</ul>` : html`<div class="empty"><p>${all ? 'No finished orders yet.' : 'No open orders.'}</p></div>`}</div>` });
+});
+
+r.get('/orders/:id(\\d{1,9})', async (req, res, next) => {
+  const [o] = await q(`SELECT *, now() - created_at > interval '24 hours' AS old FROM orders WHERE id = $1`, [req.params.id]);
+  if (!o) return next();
+  const s = await db.settings();
+  const lines = await q('SELECT * FROM order_items WHERE order_id = $1 ORDER BY item_id', [o.id]);
+  const act = (action, label, cls = 'btn', confirm) => html`<form method="post" action="/admin/orders/${o.id}/${action}" ${confirm && html`data-confirm="${confirm}"`}><button class="${cls}">${label}</button></form>`;
+  const unpaid = ['awaiting_payment', 'payment_sent'].includes(o.status);
+  const address = [o.name, o.address1, o.address2, `${o.city}, ${o.state} ${o.zip}`].filter(Boolean);
+  const link = `${process.env.SITE_URL?.replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`}/order/${o.token}`;
+  const mail = `mailto:${encodeURIComponent(o.email)}?subject=${encodeURIComponent(`${s.store_name} order ${o.number}`)}&body=${encodeURIComponent(`Hi ${o.name},\n\n\n\nYour order page: ${link}`)}`;
+  await page(req, res, { s, title: `Order ${o.number}`, scripts: ['/admin.js'], body: html`<div class="wrap page order"><p class="noprint"><a href="/admin/orders">All orders</a></p>
+<div class="headrow"><h1>Order ${o.number}</h1><span class="st st-${o.status}">${STATUS[o.status]}</span></div>
+${unpaid && html`<section class="panel noprint"><h2>Check the payment</h2><p>Look in PayPal for <b>${exact(o.total_cents)}</b> from ${o.name}, with ${o.number} in the note. Confirm only after you see the money there. A buyer pressing “I’ve paid” is not proof.</p>
+  <div class="acts"><a class="btn btn-plain" href="https://www.paypal.com/activities" target="_blank" rel="noopener noreferrer">Open PayPal activity</a>${act('paid', 'I see the payment')}</div>
+  ${o.old && html`<p class="fine">This order is over a day old. If no money came, cancel it to put the items back on sale.</p>`}</section>`}
+${o.status === 'paid' && o.delivery === 'ship' && html`<section class="panel noprint"><h2>Make the USPS label</h2><ol class="steps">
+  <li>Open Click-N-Ship and sign in to your free USPS.com account.<br><a class="btn btn-plain" href="https://cnsb.usps.com/" target="_blank" rel="noopener noreferrer">Open Click-N-Ship</a></li>
+  <li>Copy each part of the address, and use a weight of <b>${weight(o.weight_oz)}</b> (weigh the packed box if you can). The buyer paid ${exact(o.shipping_cents)} for shipping.
+    <div class="copies">${[['Name', o.name], ['Street', o.address1], ['Unit', o.address2], ['City', o.city], ['State', o.state], ['ZIP', o.zip], ['Email', o.email]].filter((x) => x[1]).map(([k, v]) => html`<button type="button" data-copy="${v}"><small>${k}</small>${v}</button>`)}<button type="button" data-copy="${address.join('\n')}"><small>Everything</small>Whole address</button></div></li>
+  <li>Buy and print the label, then paste the tracking number here.
+    <form method="post" action="/admin/orders/${o.id}/shipped" class="inline"><label class="f">USPS tracking number<input name="tracking" maxlength="40" autocomplete="off"></label><button class="btn">Mark as shipped</button></form></li></ol></section>`}
+${o.status === 'paid' && o.delivery === 'pickup' && html`<section class="panel noprint"><h2>Arrange pickup</h2><p>Email ${o.name} to pick a time, then mark it done when they’ve collected it.</p><div class="acts"><a class="btn btn-plain" href="${mail}">Email the buyer</a>${act('picked_up', 'Mark as picked up')}</div></section>`}
+<div class="slip"><section><h2>Packing slip</h2><p class="printonly">${s.store_name}, Silverton, Oregon</p><dl class="sum">${lines.map((l) => html`<dt>${l.title}</dt><dd>${exact(l.price_cents)}</dd>`)}<dt>${o.delivery === 'ship' ? 'USPS shipping' : 'Pickup'}</dt><dd>${exact(o.shipping_cents)}</dd><dt>Total</dt><dd>${exact(o.total_cents)}</dd></dl></section>
+<section><h2>Buyer</h2><p>${o.delivery === 'ship' ? address.map((a, n) => html`${n > 0 && html`<br>`}${a}`) : o.name}</p><p class="noprint"><a href="${mail}">${o.email}</a>${o.phone && html`<br>${o.phone}`}</p>${o.note && html`<p class="note">“${o.note}”</p>`}
+${o.tracking && html`<p>Tracking: <a href="https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(o.tracking)}" target="_blank" rel="noopener noreferrer">${o.tracking}</a></p>`}</section></div>
+<div class="acts noprint"><button type="button" class="btn btn-plain" data-print>Print packing slip</button><a class="btn btn-plain" href="/order/${o.token}">See the buyer’s page</a>
+${(unpaid || o.status === 'paid') && act('cancel', 'Cancel order', 'linkish danger', o.status === 'paid' ? 'Cancel this paid order? The items go back on sale. You need to send the refund yourself in PayPal.' : 'Cancel this order and put the items back on sale? Check PayPal first.')}</div></div>` });
+});
+
+const MOVES = { paid: ['awaiting_payment', 'payment_sent'], shipped: ['paid'], picked_up: ['paid'], cancel: ['awaiting_payment', 'payment_sent', 'paid'] };
+r.post('/orders/:id(\\d{1,9})/:action(paid|shipped|picked_up|cancel)', async (req, res) => {
+  const { id, action } = req.params;
+  await db.tx(async (t) => {
+    const [o] = await t('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [id]);
+    const kindOk = action === 'shipped' ? o?.delivery === 'ship' : action === 'picked_up' ? o?.delivery === 'pickup' : true;
+    if (!o || !MOVES[action].includes(o.status) || !kindOk) throw fail('This order already changed. Go back and reload it.', 409);
+    const theirs = '(SELECT item_id FROM order_items WHERE order_id = $1)';
+    if (action === 'paid') {
+      await t(`UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1`, [id]);
+      await t(`UPDATE items SET status = 'sold' WHERE id IN ${theirs}`, [id]);
+    } else if (action === 'cancel') {
+      await t(`UPDATE orders SET status = 'cancelled', done_at = now() WHERE id = $1`, [id]);
+      await t(`UPDATE items SET status = 'available' WHERE id IN ${theirs}`, [id]);
+    } else await t('UPDATE orders SET status = $2, tracking = $3, done_at = now() WHERE id = $1', [id, action, field(req.body, 'tracking', 40).replace(/[^\w]/g, '')]);
+  });
+  res.redirect(303, `/admin/orders/${id}`);
+});
+
+// ---------- settings ----------
+const settingsPage = async (req, res, v, msg, bad) => {
+  const s = await db.settings();
+  const f = { ...s, ...v };
+  if (bad) res.status(400);
+  await page(req, res, { s, title: 'Settings', body: html`<div class="wrap narrow page"><h1>Settings</h1>${msg && html`<p class="note ${bad ? 'bad' : ''}" role="status">${msg}</p>`}
+<form method="post" action="/admin/settings" class="stack">
+<label class="f">Your PayPal.me link<input name="paypal" value="${f.paypal}" placeholder="paypal.me/YourName" autocapitalize="off" autocomplete="off"><small>Paste the link or just the name. Buyers pay here.</small></label>
+${s.paypal && html`<p class="fine"><a href="https://www.paypal.com/paypalme/${encodeURIComponent(s.paypal)}/1USD" target="_blank" rel="noopener noreferrer">Test it: open your link asking for $1</a></p>`}
+<label class="f">Shop name<input name="store_name" value="${f.store_name}" required maxlength="60"></label>
+<label class="f">Headline<input name="headline" value="${f.headline}" required maxlength="90"></label>
+<label class="f">Short intro<input name="intro" value="${f.intro}" maxlength="200"></label>
+<label class="f">Email buyers can write to<input name="contact_email" type="email" value="${f.contact_email}" maxlength="200"><small>Shown at the bottom of every page.</small></label>
+<label class="f">Pickup instructions<textarea name="pickup_info" rows="3" maxlength="500">${f.pickup_info}</textarea><small>Everyone can see this at checkout, so don’t put your home address here.</small></label>
+<label class="f">Shipping prices<textarea name="shipping_tiers" rows="8">${f.shipping_tiers}</textarea><small>Pounds = dollars, one per line. “2 = 13” means orders up to 2 lb pay $13. Heavier than the last line is pickup only. These are starting guesses: compare them with USPS prices.</small></label>
+<button class="btn btn-big">Save changes</button></form></div>` });
+};
+r.get('/settings', (req, res) => settingsPage(req, res, {}, req.query.saved && 'Changes saved.'));
+r.post('/settings', async (req, res) => {
+  const v = {};
+  for (const [k, max] of [['store_name', 60], ['headline', 90], ['intro', 200], ['contact_email', 200], ['pickup_info', 500], ['shipping_tiers', 600]]) v[k] = field(req.body, k, max).replace(/\r/g, '');
+  const raw = field(req.body, 'paypal', 200);
+  v.paypal = raw.replace(/^(https?:\/\/)?(www\.)?(paypal\.me|paypal\.com\/paypalme)\//i, '').replace(/^@/, '').replace(/[/?#].*$/, '');
+  if (v.paypal && !/^[A-Za-z0-9]{1,40}$/.test(v.paypal)) return settingsPage(req, res, { ...v, paypal: raw }, 'That doesn’t look like a PayPal.me link. It should be like paypal.me/YourName.', true);
+  if (!v.store_name || !v.headline) return settingsPage(req, res, v, 'Shop name and headline can’t be empty.', true);
+  if (!db.parseTiers(v.shipping_tiers)) return settingsPage(req, res, v, 'Write each shipping line like “2 = 13”.', true);
+  for (const [k, val] of Object.entries(v)) await q('INSERT INTO settings VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = $2', [k, val]);
+  res.redirect(303, '/admin/settings?saved=1');
+});
+
+module.exports = r;
