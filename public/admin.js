@@ -1,4 +1,7 @@
 document.querySelectorAll('[data-confirm]').forEach((f) => f.addEventListener('submit', (e) => { if (!confirm(f.dataset.confirm)) e.preventDefault(); }));
+// Stop a second click while the first is still working
+document.querySelectorAll('[data-once]').forEach((f) => f.addEventListener('submit', (e) => { if (e.defaultPrevented) return; const b = f.querySelector('button'); setTimeout(() => { b.disabled = true; b.textContent = 'Working…'; }); }));
+addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 document.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', () => print()));
 document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
   const s = b.querySelector('small'); const old = b.dataset.label || (b.dataset.label = s.textContent);

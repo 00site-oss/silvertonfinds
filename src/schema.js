@@ -51,5 +51,13 @@ CREATE TABLE IF NOT EXISTS order_items (
   title text NOT NULL, price_cents integer NOT NULL,
   PRIMARY KEY (order_id, item_id)
 );
+-- One USPS label per order. quotes holds the prices the owner was shown.
+CREATE TABLE IF NOT EXISTS labels (
+  order_id integer PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  state text NOT NULL CHECK (state IN ('quoted','buying','bought','refunding','refunded')),
+  quotes jsonb, rate_id text, service text NOT NULL DEFAULT '', amount_cents integer,
+  transaction_id text, tracking text NOT NULL DEFAULT '', test boolean NOT NULL DEFAULT false,
+  pdf bytea, problem text NOT NULL DEFAULT '', updated_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS rate_hits (key text PRIMARY KEY, hits integer NOT NULL, reset_at timestamptz NOT NULL);
 `;

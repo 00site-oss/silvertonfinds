@@ -50,6 +50,8 @@ const DEFAULTS = {
   contact_email: '',
   pickup_info: 'We’ll email you to arrange a pickup time in Silverton.',
   returns_info: 'If an item arrives very different from its description, tell us within 7 days of getting it. We’ll refund the item and the shipping you paid once we have it back. Otherwise, garage sale rules: all sales are final.',
+  // Return address for USPS labels. Private: only used on labels.
+  ship_name: '', ship_street: '', ship_city: 'Silverton', ship_state: 'OR', ship_zip: '97381', ship_phone: '', ship_email: '', label_size: 'letter',
   // Shipping charged to the buyer: max pounds = dollars, one per line.
   shipping_tiers: '0.5 = 7\n1 = 10\n2 = 13\n3 = 15\n5 = 19\n10 = 28\n20 = 48',
 };

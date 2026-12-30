@@ -5,6 +5,7 @@ const { rateLimit } = require('express-rate-limit');
 const db = require('./db');
 const ai = require('./ai');
 const samples = require('./samples');
+const labels = require('./labels');
 const { html, exact, weight, sticker, CATEGORIES, CONDITIONS, STATUS, layout } = require('./html');
 const r = require('./router')();
 const { q } = db;
@@ -181,10 +182,37 @@ r.get('/orders', async (req, res) => {
 ${rows.length ? html`<ul class="orders">${rows.map((o) => html`<li><a href="/admin/orders/${o.id}"><span><b>${o.number}</b> ${o.name}<small>${o.what}</small></span><span class="st st-${o.status}">${STATUS[o.status]}</span><span>${o.delivery === 'ship' ? 'Ship' : 'Pickup'}</span><b>${exact(o.total_cents)}</b></a></li>`)}</ul>` : html`<div class="empty"><p>${all ? 'No finished orders yet.' : 'No open orders.'}</p></div>`}</div>` });
 });
 
+// The USPS label box on a paid order. byHand is the Click-N-Ship way, kept as a backup.
+function labelPanel(o, s, l, problem, byHand) {
+  const post = (action, label, cls, confirm) => html`<form method="post" action="/admin/orders/${o.id}/label/${action}" ${confirm && html`data-confirm="${confirm}"`} data-once><button class="${cls}">${label}</button></form>`;
+  const wrap = (title, body, tail = true) => html`<section class="panel noprint" id="label"><h2>${title}</h2>
+    ${labels.testMode() && html`<p class="note">Test mode. Labels are free but USPS won’t accept them.</p>`}${(problem || l?.problem) && html`<p class="note bad" role="alert">${problem || l.problem}</p>`}${body}
+    ${tail && html`<details><summary>Make the label by hand on USPS.com instead</summary>${byHand}</details>`}</section>`;
+  if (!labels.enabled()) return html`<section class="panel noprint"><h2>Make the USPS label</h2><p class="fine">To buy and print labels right here, add a SHIPPO_API_TOKEN (the README shows how).</p>${byHand}</section>`;
+  if (l?.state === 'bought') {
+    const diff = o.shipping_cents - l.amount_cents;
+    return wrap('Your USPS label is ready', html`<p>${l.service}, ${exact(l.amount_cents)}. The buyer paid ${exact(o.shipping_cents)} for shipping${diff < 0 ? `, so this one cost you ${exact(-diff)} extra` : ''}. ${l.tracking && html`Tracking number <b>${l.tracking}</b>.`}</p>
+      <div class="acts"><a class="btn btn-big" href="/admin/orders/${o.id}/label.pdf" target="_blank">Print the label</a>
+      <form method="post" action="/admin/orders/${o.id}/shipped" data-once><input type="hidden" name="tracking" value="${l.test ? '' : l.tracking}"><button class="btn btn-plain">Mark as shipped</button></form>
+      ${post('refund', 'Refund this label', 'linkish danger', 'Refund this label? Only do this if you have not used it. You can’t mail anything with it afterward.')}</div>
+      <p class="fine">Mark it as shipped once USPS has the box. Then the buyer sees the tracking number.</p>`, false);
+  }
+  if (l?.state === 'buying' || l?.state === 'refunding') return wrap(l.state === 'buying' ? 'Is this label bought?' : 'Refund in progress', html`<p>${l.state === 'buying' ? `The connection dropped while buying ${l.service} for ${exact(l.amount_cents)}. Ask Shippo whether it went through before doing anything else.` : 'Reload this page in a minute.'}</p>${l.state === 'buying' && post('check', 'Check with Shippo', 'btn')}${l.state === 'refunding' && l.stale && post('refund', 'Try the refund again', 'btn')}`, false);
+  const box = l?.quotes?.box || { oz: o.weight_oz, length: 10, width: 8, height: 4 };
+  const num = (n, label, v) => html`<label class="f">${label}<input name="${n}" value="${v}" required inputmode="decimal" pattern="[0-9]+([.][0-9]+)?"></label>`;
+  return wrap('Buy the USPS label', html`${!labels.fromReady(s) ? html`<p>First, <a href="/admin/settings#label-address">add your return address in Settings</a>. USPS needs it for every label.</p>` : html`
+    ${l?.state === 'refunded' && html`<p class="note">The last label was sent back for a refund. It shows up as credit in Shippo.</p>`}
+    <p>Pack the box, then weigh and measure it. If the numbers are too low, USPS charges you the difference.</p>
+    <form method="post" action="/admin/orders/${o.id}/label/quote" class="box" data-once>${num('pounds', 'Pounds', Math.floor(box.oz / 16))}${num('ounces', 'Ounces', Math.round(box.oz % 16 * 10) / 10)}${num('length', 'Length (in)', box.length)}${num('width', 'Width (in)', box.width)}${num('height', 'Height (in)', box.height)}<button class="btn">${l?.state === 'quoted' ? 'Update prices' : 'Get USPS prices'}</button></form>
+    ${l?.state === 'quoted' && html`<ul class="rates">${l.quotes.rates.map((r) => html`<li><span><b>${r.service}</b><small>${r.days ? `About ${r.days} day${r.days > 1 ? 's' : ''}` : ''}</small></span>
+      <form method="post" action="/admin/orders/${o.id}/label/buy" data-once data-confirm="${labels.testMode() ? `Make a free test label (${r.service})?` : `Buy this ${r.service} label for ${exact(r.cents)}? Shippo will charge you.`}"><input type="hidden" name="rate" value="${r.id}"><button class="btn">Buy for ${exact(r.cents)}</button></form></li>`)}</ul><p class="fine">The buyer paid ${exact(o.shipping_cents)} for shipping.</p>`}`}`);
+}
+
 r.get('/orders/:id(\\d{1,9})', async (req, res, next) => {
   const [o] = await q(`SELECT *, now() - created_at > interval '24 hours' AS old FROM orders WHERE id = $1`, [req.params.id]);
   if (!o) return next();
   const s = await db.settings();
+  const label = await labels.get(o.id);
   const lines = await q('SELECT * FROM order_items WHERE order_id = $1 ORDER BY item_id', [o.id]);
   const act = (action, label, cls = 'btn', confirm) => html`<form method="post" action="/admin/orders/${o.id}/${action}" ${confirm && html`data-confirm="${confirm}"`}><button class="${cls}">${label}</button></form>`;
   const unpaid = ['awaiting_payment', 'payment_sent'].includes(o.status);
@@ -196,12 +224,13 @@ r.get('/orders/:id(\\d{1,9})', async (req, res, next) => {
 ${unpaid && html`<section class="panel noprint"><h2>Check the payment</h2><p>Look in PayPal for <b>${exact(o.total_cents)}</b> from ${o.name}, with ${o.number} in the note. Confirm only after you see the money there. A buyer pressing “I’ve paid” is not proof.</p>
   <div class="acts"><a class="btn btn-plain" href="https://www.paypal.com/activities" target="_blank" rel="noopener noreferrer">Open PayPal activity</a>${act('paid', 'I see the payment')}</div>
   ${o.old && html`<p class="fine">This order is over a day old. If no money came, cancel it to put the items back on sale.</p>`}</section>`}
-${o.status === 'paid' && o.delivery === 'ship' && html`<section class="panel noprint"><h2>Make the USPS label</h2><ol class="steps">
+${o.status === 'paid' && o.delivery === 'ship' && labelPanel(o, s, label, req.query.problem, html`<ol class="steps">
   <li>Open Click-N-Ship and sign in to your free USPS.com account.<br><a class="btn btn-plain" href="https://cnsb.usps.com/" target="_blank" rel="noopener noreferrer">Open Click-N-Ship</a></li>
   <li>Copy each part of the address, and use a weight of <b>${weight(o.weight_oz)}</b> (weigh the packed box if you can). The buyer paid ${exact(o.shipping_cents)} for shipping.
     <div class="copies">${[['Name', o.name], ['Street', o.address1], ['Unit', o.address2], ['City', o.city], ['State', o.state], ['ZIP', o.zip], ['Email', o.email]].filter((x) => x[1]).map(([k, v]) => html`<button type="button" data-copy="${v}"><small>${k}</small>${v}</button>`)}<button type="button" data-copy="${address.join('\n')}"><small>Everything</small>Whole address</button></div></li>
   <li>Buy and print the label, then paste the tracking number here.
-    <form method="post" action="/admin/orders/${o.id}/shipped" class="inline"><label class="f">USPS tracking number<input name="tracking" maxlength="40" autocomplete="off"></label><button class="btn">Mark as shipped</button></form></li></ol></section>`}
+    <form method="post" action="/admin/orders/${o.id}/shipped" class="inline"><label class="f">USPS tracking number<input name="tracking" maxlength="40" autocomplete="off"></label><button class="btn">Mark as shipped</button></form></li></ol>`)}
+${o.status !== 'paid' && label?.state === 'bought' && html`<p class="noprint"><a href="/admin/orders/${o.id}/label.pdf" target="_blank">Print the USPS label again</a></p>`}
 ${o.status === 'paid' && o.delivery === 'pickup' && html`<section class="panel noprint"><h2>Arrange pickup</h2><p>Email ${o.name} to pick a time, then mark it done when they’ve collected it.</p><div class="acts"><a class="btn btn-plain" href="${mail}">Email the buyer</a>${act('picked_up', 'Mark as picked up')}</div></section>`}
 <div class="slip"><section><h2>Packing slip</h2><p class="printonly">${s.store_name}, Silverton, Oregon</p><dl class="sum">${lines.map((l) => html`<dt>${l.title}</dt><dd>${exact(l.price_cents)}</dd>`)}<dt>${o.delivery === 'ship' ? 'USPS shipping' : 'Pickup'}</dt><dd>${exact(o.shipping_cents)}</dd><dt>Total</dt><dd>${exact(o.total_cents)}</dd></dl></section>
 <section><h2>Buyer</h2><p>${o.delivery === 'ship' ? (o.email ? address : ['Erased']).map((a, n) => html`${n > 0 && html`<br>`}${a}`) : o.name}</p><p class="noprint"><a href="${mail}">${o.email}</a>${o.phone && html`<br>${o.phone}`}</p>${o.note && html`<p class="note">“${o.note}”</p>`}
@@ -218,6 +247,7 @@ r.post('/orders/:id(\\d{1,9})/:action(paid|shipped|picked_up|cancel)', async (re
     const [o] = await t('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [id]);
     const kindOk = action === 'shipped' ? o?.delivery === 'ship' : action === 'picked_up' ? o?.delivery === 'pickup' : true;
     if (!o || !MOVES[action].includes(o.status) || !kindOk) throw fail('This order already changed. Go back and reload it.', 409);
+    if (action === 'cancel' && (await t(`SELECT 1 FROM labels WHERE order_id = $1 AND state IN ('buying','bought','refunding')`, [id])).length) throw fail('This order has a USPS label. Refund the label first, then cancel.', 409);
     const theirs = '(SELECT item_id FROM order_items WHERE order_id = $1)';
     if (action === 'paid') {
       await t(`UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1`, [id]);
@@ -230,11 +260,43 @@ r.post('/orders/:id(\\d{1,9})/:action(paid|shipped|picked_up|cancel)', async (re
   res.redirect(303, `/admin/orders/${id}`);
 });
 
+// ---------- USPS labels ----------
+const paidOrder = async (id) => {
+  const [o] = await q(`SELECT * FROM orders WHERE id = $1 AND status = 'paid' AND delivery = 'ship'`, [id]);
+  if (!o) throw fail('Confirm the payment before making a label.', 409);
+  return o;
+};
+r.post('/orders/:id(\\d{1,9})/label/:action(quote|buy|check|refund)', async (req, res) => {
+  const { id, action } = req.params; const b = req.body;
+  const back = (problem) => res.redirect(303, `/admin/orders/${id}${problem ? `?problem=${encodeURIComponent(problem)}` : ''}#label`);
+  if (!labels.enabled()) throw fail('Add a SHIPPO_API_TOKEN to make labels here.');
+  const o = await paidOrder(id);
+  const s = await db.settings();
+  try {
+    if (action === 'quote') {
+      const n = (k) => (/^\d{1,4}(\.\d+)?$/.test(b[k]) ? Number(b[k]) : NaN);
+      const box = { oz: Math.round((n('pounds') * 16 + n('ounces')) * 10) / 10, length: n('length'), width: n('width'), height: n('height') };
+      if (!(box.oz > 0 && box.oz <= 1120)) return back('Enter the weight. USPS takes up to 70 pounds.');
+      if (![box.length, box.width, box.height].every((x) => x > 0 && x <= 130)) return back('Enter the box size in inches.');
+      await labels.quote(o, s, box);
+    } else if (action === 'buy') await labels.buy(+id, String(b.rate || ''), s);
+    else if (action === 'check') await labels.check(+id);
+    else await labels.refund(+id);
+  } catch (e) { if (e.friendly) return back(e.message); throw e; }
+  back();
+});
+r.get('/orders/:id(\\d{1,9})/label.pdf', async (req, res, next) => {
+  let file; try { file = await labels.pdf(req.params.id); } catch (e) { if (e.friendly) throw fail(e.message, 502); throw e; }
+  if (!file) return next();
+  res.set({ 'Cache-Control': 'no-store', 'Content-Disposition': 'inline; filename="usps-label.pdf"' }).type('pdf').send(file);
+});
+
 // For "please delete my information" requests. Keeps what was sold and for how much.
 r.post('/orders/:id(\\d{1,9})/erase', async (req, res) => {
   const done = await q(`UPDATE orders SET name = 'Erased', email = '', phone = '', address1 = '', address2 = '', city = '', state = '', zip = '', note = '', tracking = '', token = $2
     WHERE id = $1 AND status IN ('shipped','picked_up','cancelled') RETURNING id`, [req.params.id, crypto.randomBytes(24).toString('base64url')]);
   if (!done.length) throw fail('Finish or cancel this order before erasing the buyer’s details.', 409);
+  await q('DELETE FROM labels WHERE order_id = $1', [req.params.id]);
   res.redirect(303, `/admin/orders/${req.params.id}`);
 });
 
@@ -254,18 +316,28 @@ ${s.paypal && html`<p class="fine"><a href="https://www.paypal.com/paypalme/${en
 <label class="f">Pickup instructions<textarea name="pickup_info" rows="3" maxlength="500">${f.pickup_info}</textarea><small>Everyone can see this at checkout, so don’t put your home address here.</small></label>
 <label class="f">Returns<textarea name="returns_info" rows="4" maxlength="800">${f.returns_info}</textarea><small>Shown in your terms of service. Only promise what you’ll do.</small></label>
 <label class="f">Shipping prices<textarea name="shipping_tiers" rows="8">${f.shipping_tiers}</textarea><small>Pounds = dollars, one per line. “2 = 13” means orders up to 2 lb pay $13. Heavier than the last line is pickup only. These are starting guesses: compare them with USPS prices.</small></label>
+<h2 id="label-address">USPS labels</h2>
+<p class="fine">Your return address goes on labels, so buyers who get mail from you will see it. It isn’t shown on the site. A PO box works too. ${labels.enabled() ? (labels.testMode() ? 'Shippo is connected in test mode.' : 'Shippo is connected.') : 'To buy labels here, add a SHIPPO_API_TOKEN (the README shows how).'}</p>
+${[['ship_name', 'Name on the label', 'name'], ['ship_street', 'Street or PO box', 'street-address'], ['ship_city', 'City', 'address-level2'], ['ship_state', 'State (two letters)', 'address-level1'], ['ship_zip', 'ZIP code', 'postal-code'], ['ship_phone', 'Phone (USPS requires it)', 'tel'], ['ship_email', 'Email (USPS requires it)', 'email']].map(([k, label, ac]) => html`<label class="f">${label}<input name="${k}" value="${f[k]}" maxlength="100" autocomplete="${ac}"></label>`)}
+<label class="f">Print labels on<select name="label_size"><option value="letter" ${f.label_size !== '4x6' && html`selected`}>Regular paper</option><option value="4x6" ${f.label_size === '4x6' && html`selected`}>4 x 6 label printer</option></select></label>
 <button class="btn btn-big">Save changes</button></form></div>` });
 };
 r.get('/settings', (req, res) => settingsPage(req, res, {}, req.query.saved && 'Changes saved.'));
 r.post('/settings', async (req, res) => {
   const v = {};
-  for (const [k, max] of [['store_name', 60], ['headline', 90], ['intro', 200], ['contact_email', 200], ['pickup_info', 500], ['returns_info', 800], ['shipping_tiers', 600]]) v[k] = field(req.body, k, max).replace(/\r/g, '');
+  for (const [k, max] of [['store_name', 60], ['headline', 90], ['intro', 200], ['contact_email', 200], ['pickup_info', 500], ['returns_info', 800], ['shipping_tiers', 600], ['ship_name', 60], ['ship_street', 80], ['ship_city', 50], ['ship_state', 2], ['ship_zip', 10], ['ship_phone', 20], ['ship_email', 100]]) v[k] = field(req.body, k, max).replace(/\r/g, '');
   const raw = field(req.body, 'paypal', 200);
   v.paypal = raw.replace(/^(https?:\/\/)?(www\.)?(paypal\.me|paypal\.com\/paypalme)\//i, '').replace(/^@/, '').replace(/[/?#].*$/, '');
   if (v.paypal && !/^[A-Za-z0-9]{1,40}$/.test(v.paypal)) return settingsPage(req, res, { ...v, paypal: raw }, 'That doesn’t look like a PayPal.me link. It should be like paypal.me/YourName.', true);
   if (!v.store_name || !v.headline) return settingsPage(req, res, v, 'Shop name and headline can’t be empty.', true);
   if (!v.returns_info) return settingsPage(req, res, v, 'Write your returns rule. If you take none, say so.', true);
   if (!db.parseTiers(v.shipping_tiers)) return settingsPage(req, res, v, 'Write each shipping line like “2 = 13”.', true);
+  v.label_size = req.body.label_size === '4x6' ? '4x6' : 'letter';
+  v.ship_state = v.ship_state.toUpperCase();
+  if (v.ship_name || v.ship_street) { // only checked once they start filling it in
+    if (!/^\d{5}(-\d{4})?$/.test(v.ship_zip) || !/^[A-Z]{2}$/.test(v.ship_state)) return settingsPage(req, res, v, 'Check the state and ZIP code in your return address.', true);
+    if (v.ship_phone.replace(/\D/g, '').length < 10 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.ship_email)) return settingsPage(req, res, v, 'USPS needs a 10-digit phone number and an email with your return address.', true);
+  }
   for (const [k, val] of Object.entries(v)) await q('INSERT INTO settings VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = $2', [k, val]);
   res.redirect(303, '/admin/settings?saved=1');
 });

@@ -63,6 +63,18 @@ Back up the database now and then: `pg_dump "$DATABASE_URL" > backup.sql`
 
 The shop does not send emails. Check Orders, or watch for PayPal's own payment emails.
 
+## USPS labels
+
+Labels are bought through [Shippo](https://goshippo.com), which sells real USPS postage. USPS's own label service needs a business enrollment and a USPS payment account, so Shippo is the simpler way for a small seller.
+
+1. Make a free Shippo account. In its API settings, copy the **test** token (it starts with `shippo_test_`).
+2. Add it in Vercel as `SHIPPO_API_TOKEN` and redeploy.
+3. In the shop, open Settings and fill in "USPS labels" (your return address).
+4. Open a paid order, press "Get USPS prices", then "Buy". Test labels are free, and USPS won't accept them.
+5. When you're happy, add a payment method in Shippo, swap in the **live** token (`shippo_live_`) and redeploy. From then on, each label is charged to you by Shippo.
+
+A label can only be made after you confirm the payment. If you don't use one, press "Refund this label" within 90 days, and use USPS labels within 30 days of buying them. Without a token, orders show the Click-N-Ship steps instead.
+
 ## Privacy policy and terms
 
 They are at `/privacy` and `/terms`, linked from the footer and the checkout. The words are in `src/legal.js`, and your returns rule is in Settings. They describe what this store does today, so update them if you add tracking, a mailing list or another payment service. They are a plain-language starting point, not legal advice.

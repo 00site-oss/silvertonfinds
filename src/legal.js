@@ -19,7 +19,7 @@ const privacy = (s) => html`<div class="wrap narrow page legal"><h1>Privacy poli
 <p>To hold your items, match your payment, mail or hand over your order, answer you, handle problems, keep sales records and prevent fraud. We don’t send marketing emails.</p>
 <h2>Who else handles it</h2>
 <ul><li><b>PayPal</b> takes your payment under its own privacy policy, and tells us who paid.</li>
-<li><b>USPS</b> gets your name and address, and may get your email, to deliver and track your box.</li>
+<li><b>USPS</b> gets your name and address, and may get your email, to deliver and track your box. We may buy the label through <b>Shippo</b>, a shipping company, which then gets your name and address too.</li>
 <li><b>Our website and database hosts</b> store the site and its orders for us.</li>
 <li><b>Authorities</b>, if the law requires it.</li></ul>
 <p>We use an AI service to help describe items from photos of the items. Your order details are not sent to it.</p>
