@@ -30,6 +30,7 @@ class HitStore {
   constructor(name) { this.prefix = name; }
   init(o) { this.ms = o.windowMs; }
   async increment(key) {
+    await q('DELETE FROM rate_hits WHERE reset_at < now()'); // don't keep visitors' addresses longer than needed
     const [r] = await q(`INSERT INTO rate_hits VALUES ($1, 1, now() + $2 * interval '1 millisecond')
       ON CONFLICT (key) DO UPDATE SET hits = CASE WHEN rate_hits.reset_at < now() THEN 1 ELSE rate_hits.hits + 1 END,
       reset_at = CASE WHEN rate_hits.reset_at < now() THEN excluded.reset_at ELSE rate_hits.reset_at END RETURNING hits, reset_at`, [`${this.prefix}:${key}`, this.ms]);
@@ -48,6 +49,7 @@ const DEFAULTS = {
   paypal: '',
   contact_email: '',
   pickup_info: 'We’ll email you to arrange a pickup time in Silverton.',
+  returns_info: 'If an item arrives very different from its description, tell us within 7 days of getting it. We’ll refund the item and the shipping you paid once we have it back. Otherwise, garage sale rules: all sales are final.',
   // Shipping charged to the buyer: max pounds = dollars, one per line.
   shipping_tiers: '0.5 = 7\n1 = 10\n2 = 13\n3 = 15\n5 = 19\n10 = 28\n20 = 48',
 };

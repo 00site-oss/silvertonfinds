@@ -54,6 +54,7 @@ r.get('/', async (req, res) => {
   const [todo] = await q(`SELECT count(*) FILTER (WHERE status = 'payment_sent')::int AS check, count(*) FILTER (WHERE status = 'paid')::int AS send FROM orders`);
   await page(req, res, { s, title: 'Items', body: html`<div class="wrap page">
 ${!s.paypal && html`<p class="note bad">Buyers can’t pay yet. <a href="/admin/settings">Add your PayPal.me name in Settings</a>.</p>`}
+${!s.contact_email && html`<p class="note">Shoppers have no way to email you. <a href="/admin/settings">Add a contact email in Settings</a>. Your privacy policy points people to it.</p>`}
 ${(todo.check > 0 || todo.send > 0) && html`<p class="note"><a href="/admin/orders">${[todo.check && `${todo.check} payment${todo.check > 1 ? 's' : ''} to check`, todo.send && `${todo.send} order${todo.send > 1 ? 's' : ''} to hand over or mail`].filter(Boolean).join(' and ')}</a></p>`}
 <div class="headrow"><h1>Items</h1><a class="btn btn-big" href="/admin/new">Add an item</a></div>
 <nav class="cats" aria-label="Item status">${Object.entries(tabs).map(([k, v]) => html`<a href="/admin?show=${k}" ${k === tab && html`aria-current="true"`}>${v} ${counts[k] || 0}</a>`)}</nav>
@@ -203,10 +204,11 @@ ${o.status === 'paid' && o.delivery === 'ship' && html`<section class="panel nop
     <form method="post" action="/admin/orders/${o.id}/shipped" class="inline"><label class="f">USPS tracking number<input name="tracking" maxlength="40" autocomplete="off"></label><button class="btn">Mark as shipped</button></form></li></ol></section>`}
 ${o.status === 'paid' && o.delivery === 'pickup' && html`<section class="panel noprint"><h2>Arrange pickup</h2><p>Email ${o.name} to pick a time, then mark it done when they’ve collected it.</p><div class="acts"><a class="btn btn-plain" href="${mail}">Email the buyer</a>${act('picked_up', 'Mark as picked up')}</div></section>`}
 <div class="slip"><section><h2>Packing slip</h2><p class="printonly">${s.store_name}, Silverton, Oregon</p><dl class="sum">${lines.map((l) => html`<dt>${l.title}</dt><dd>${exact(l.price_cents)}</dd>`)}<dt>${o.delivery === 'ship' ? 'USPS shipping' : 'Pickup'}</dt><dd>${exact(o.shipping_cents)}</dd><dt>Total</dt><dd>${exact(o.total_cents)}</dd></dl></section>
-<section><h2>Buyer</h2><p>${o.delivery === 'ship' ? address.map((a, n) => html`${n > 0 && html`<br>`}${a}`) : o.name}</p><p class="noprint"><a href="${mail}">${o.email}</a>${o.phone && html`<br>${o.phone}`}</p>${o.note && html`<p class="note">“${o.note}”</p>`}
+<section><h2>Buyer</h2><p>${o.delivery === 'ship' ? (o.email ? address : ['Erased']).map((a, n) => html`${n > 0 && html`<br>`}${a}`) : o.name}</p><p class="noprint"><a href="${mail}">${o.email}</a>${o.phone && html`<br>${o.phone}`}</p>${o.note && html`<p class="note">“${o.note}”</p>`}
 ${o.tracking && html`<p>Tracking: <a href="https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(o.tracking)}" target="_blank" rel="noopener noreferrer">${o.tracking}</a></p>`}</section></div>
 <div class="acts noprint"><button type="button" class="btn btn-plain" data-print>Print packing slip</button><a class="btn btn-plain" href="/order/${o.token}">See the buyer’s page</a>
-${(unpaid || o.status === 'paid') && act('cancel', 'Cancel order', 'linkish danger', o.status === 'paid' ? 'Cancel this paid order? The items go back on sale. You need to send the refund yourself in PayPal.' : 'Cancel this order and put the items back on sale? Check PayPal first.')}</div></div>` });
+${(unpaid || o.status === 'paid') && act('cancel', 'Cancel order', 'linkish danger', o.status === 'paid' ? 'Cancel this paid order? The items go back on sale. You need to send the refund yourself in PayPal.' : 'Cancel this order and put the items back on sale? Check PayPal first.')}
+${['shipped', 'picked_up', 'cancelled'].includes(o.status) && o.email && act('erase', 'Erase buyer details', 'linkish danger', 'Erase this buyer’s name, email, phone, address, note and tracking number? The items and prices stay for your records. This can’t be undone.')}</div></div>` });
 });
 
 const MOVES = { paid: ['awaiting_payment', 'payment_sent'], shipped: ['paid'], picked_up: ['paid'], cancel: ['awaiting_payment', 'payment_sent', 'paid'] };
@@ -228,6 +230,14 @@ r.post('/orders/:id(\\d{1,9})/:action(paid|shipped|picked_up|cancel)', async (re
   res.redirect(303, `/admin/orders/${id}`);
 });
 
+// For "please delete my information" requests. Keeps what was sold and for how much.
+r.post('/orders/:id(\\d{1,9})/erase', async (req, res) => {
+  const done = await q(`UPDATE orders SET name = 'Erased', email = '', phone = '', address1 = '', address2 = '', city = '', state = '', zip = '', note = '', tracking = '', token = $2
+    WHERE id = $1 AND status IN ('shipped','picked_up','cancelled') RETURNING id`, [req.params.id, crypto.randomBytes(24).toString('base64url')]);
+  if (!done.length) throw fail('Finish or cancel this order before erasing the buyer’s details.', 409);
+  res.redirect(303, `/admin/orders/${req.params.id}`);
+});
+
 // ---------- settings ----------
 const settingsPage = async (req, res, v, msg, bad) => {
   const s = await db.settings();
@@ -242,17 +252,19 @@ ${s.paypal && html`<p class="fine"><a href="https://www.paypal.com/paypalme/${en
 <label class="f">Short intro<input name="intro" value="${f.intro}" maxlength="200"></label>
 <label class="f">Email buyers can write to<input name="contact_email" type="email" value="${f.contact_email}" maxlength="200"><small>Shown at the bottom of every page.</small></label>
 <label class="f">Pickup instructions<textarea name="pickup_info" rows="3" maxlength="500">${f.pickup_info}</textarea><small>Everyone can see this at checkout, so don’t put your home address here.</small></label>
+<label class="f">Returns<textarea name="returns_info" rows="4" maxlength="800">${f.returns_info}</textarea><small>Shown in your terms of service. Only promise what you’ll do.</small></label>
 <label class="f">Shipping prices<textarea name="shipping_tiers" rows="8">${f.shipping_tiers}</textarea><small>Pounds = dollars, one per line. “2 = 13” means orders up to 2 lb pay $13. Heavier than the last line is pickup only. These are starting guesses: compare them with USPS prices.</small></label>
 <button class="btn btn-big">Save changes</button></form></div>` });
 };
 r.get('/settings', (req, res) => settingsPage(req, res, {}, req.query.saved && 'Changes saved.'));
 r.post('/settings', async (req, res) => {
   const v = {};
-  for (const [k, max] of [['store_name', 60], ['headline', 90], ['intro', 200], ['contact_email', 200], ['pickup_info', 500], ['shipping_tiers', 600]]) v[k] = field(req.body, k, max).replace(/\r/g, '');
+  for (const [k, max] of [['store_name', 60], ['headline', 90], ['intro', 200], ['contact_email', 200], ['pickup_info', 500], ['returns_info', 800], ['shipping_tiers', 600]]) v[k] = field(req.body, k, max).replace(/\r/g, '');
   const raw = field(req.body, 'paypal', 200);
   v.paypal = raw.replace(/^(https?:\/\/)?(www\.)?(paypal\.me|paypal\.com\/paypalme)\//i, '').replace(/^@/, '').replace(/[/?#].*$/, '');
   if (v.paypal && !/^[A-Za-z0-9]{1,40}$/.test(v.paypal)) return settingsPage(req, res, { ...v, paypal: raw }, 'That doesn’t look like a PayPal.me link. It should be like paypal.me/YourName.', true);
   if (!v.store_name || !v.headline) return settingsPage(req, res, v, 'Shop name and headline can’t be empty.', true);
+  if (!v.returns_info) return settingsPage(req, res, v, 'Write your returns rule. If you take none, say so.', true);
   if (!db.parseTiers(v.shipping_tiers)) return settingsPage(req, res, v, 'Write each shipping line like “2 = 13”.', true);
   for (const [k, val] of Object.entries(v)) await q('INSERT INTO settings VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = $2', [k, val]);
   res.redirect(303, '/admin/settings?saved=1');

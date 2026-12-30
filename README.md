@@ -61,6 +61,12 @@ Back up the database now and then: `pg_dump "$DATABASE_URL" > backup.sql`
 
 The shop does not send emails. Check Orders, or watch for PayPal's own payment emails.
 
+## Privacy policy and terms
+
+They are at `/privacy` and `/terms`, linked from the footer and the checkout. The words are in `src/legal.js`, and your returns rule is in Settings. They describe what this store does today, so update them if you add tracking, a mailing list or another payment service. They are a plain-language starting point, not legal advice.
+
+If a buyer asks you to delete their information, open their finished order and press "Erase buyer details".
+
 ## Good to know
 
 - Phone photos can contain your home's GPS location. The shop strips it on upload.

@@ -85,7 +85,7 @@ ${!admin && html`<footer class="foot ${home ? 'foot-home' : ''}">${!home && html
 <nav aria-label="Shop links"><h2>Look around</h2><a href="/#finds">Everything for sale</a><a href="/?dot=yellow#finds">Finds for $1 or less</a><a href="/cart">Your cart</a></nav>
 <div><h2>Getting your finds</h2><p>Pick up free in Silverton, 97381, or have it mailed by USPS.</p></div>
 <div class="foot-help"><h2>Need a hand?</h2><a href="/find-order">Find my order</a>${s.contact_email && html`<a href="mailto:${s.contact_email}">${s.contact_email}</a>`}<a href="/admin">Owner login</a></div>
-</div></footer>`}</body></html>`;
+<p class="foot-legal"><a href="/privacy">Privacy policy</a><a href="/terms">Terms of service</a></p></div></footer>`}</body></html>`;
 }
 
 module.exports = { html, Safe, money, exact, weight, DOTS, dotFor, sticker, icon, LIGHTS, CATEGORIES, CONDITIONS, STATUS, layout };

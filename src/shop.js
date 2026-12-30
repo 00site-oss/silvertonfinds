@@ -3,6 +3,7 @@ const { rateLimit } = require('express-rate-limit');
 const db = require('./db');
 const { html, money, exact, weight, DOTS, sticker, icon, LIGHTS, CATEGORIES, STATUS, layout } = require('./html');
 const sign = require('./sign');
+const legal = require('./legal');
 const r = require('./router')();
 const { q } = db;
 
@@ -162,7 +163,7 @@ ${!c.items.length ? html`<div class="empty"><p>Your cart is empty.</p><a class="
     ${inp('zip', 'ZIP code', html`autocomplete="postal-code" inputmode="numeric" pattern="[0-9]{5}(-[0-9]{4})?" data-need`)}</fieldset>
   <label class="f">Note to the seller (optional)<textarea name="note" rows="2" maxlength="500">${v.note || ''}</textarea></label>
   <dl class="sum"><dt>Items</dt><dd>${exact(c.sub)}</dd><dt>Shipping</dt><dd data-shipping>${delivery === 'ship' ? exact(c.ship) : 'Free'}</dd><dt>Total</dt><dd data-total>${exact(c.sub + (delivery === 'ship' ? c.ship : 0))}</dd></dl>
-  ${canPay ? html`<button class="btn btn-big btn-wide">Reserve and pay with PayPal</button><p class="fine">We hold your items, then you pay on PayPal.</p>`
+  ${canPay ? html`<button class="btn btn-big btn-wide">Reserve and pay with PayPal</button><p class="fine">We hold your items, then you pay on PayPal. By ordering, you agree to our <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>.</p>`
     : html`<p class="note">Online payment isn’t switched on yet. Please check back soon.</p>`}
 </form></div>`}</div>` });
 }
@@ -240,6 +241,13 @@ r.post('/order/:token/sent', async (req, res, next) => {
   await q(`UPDATE orders SET status = 'payment_sent' WHERE id = $1 AND status = 'awaiting_payment'`, [o.id]);
   res.redirect(303, `/order/${o.token}`);
 });
+
+for (const [path, title] of [['privacy', 'Privacy policy'], ['terms', 'Terms of service']]) {
+  r.get(`/${path}`, async (req, res) => {
+    const s = await db.settings();
+    await page(req, res, { s, title, description: `${title} for ${s.store_name} in Silverton, Oregon.`, body: legal[path](s) });
+  });
+}
 
 const findPage = (req, res, error) => page(req, res, { title: 'Find my order', body: html`<div class="wrap narrow page"><h1>Find my order</h1>
 ${error && html`<p class="note bad" role="alert">${error}</p>`}
