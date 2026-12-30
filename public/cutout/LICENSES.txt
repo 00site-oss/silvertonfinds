@@ -1,0 +1,2 @@
+model.onnx: "silueta", a compact U2-Net (Apache License 2.0, https://github.com/xuebinqin/U-2-Net), from https://github.com/danielgatis/rembg.
+ort*: ONNX Runtime Web 1.31.1, MIT License, Copyright Microsoft Corporation, https://github.com/microsoft/onnxruntime

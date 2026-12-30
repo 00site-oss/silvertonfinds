@@ -1,3 +1,5 @@
+// Tables are created on first use. Safe to run again at any time.
+module.exports = `
 CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value text NOT NULL);
 CREATE TABLE IF NOT EXISTS admin_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS items (
@@ -22,6 +24,7 @@ CREATE TABLE IF NOT EXISTS photos (
   thumb_jpg bytea NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE photos ADD COLUMN IF NOT EXISTS cutout boolean NOT NULL DEFAULT false; -- background removed
 CREATE INDEX IF NOT EXISTS photos_item_idx ON photos (item_id, position);
 CREATE SEQUENCE IF NOT EXISTS order_number_seq START 1001;
 CREATE TABLE IF NOT EXISTS orders (
@@ -48,3 +51,5 @@ CREATE TABLE IF NOT EXISTS order_items (
   title text NOT NULL, price_cents integer NOT NULL,
   PRIMARY KEY (order_id, item_id)
 );
+CREATE TABLE IF NOT EXISTS rate_hits (key text PRIMARY KEY, hits integer NOT NULL, reset_at timestamptz NOT NULL);
+`;

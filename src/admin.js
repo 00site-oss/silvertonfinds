@@ -4,6 +4,7 @@ const sharp = require('sharp');
 const { rateLimit } = require('express-rate-limit');
 const db = require('./db');
 const ai = require('./ai');
+const samples = require('./samples');
 const { html, exact, weight, sticker, CATEGORIES, CONDITIONS, STATUS, layout } = require('./html');
 const r = require('./router')();
 const { q } = db;
@@ -19,7 +20,7 @@ const cookieOpts = (req) => ({ httpOnly: true, sameSite: 'lax', secure: req.secu
 const loginPage = (req, res, error) => page(req, res, { title: 'Owner login', admin: false, body: html`<div class="wrap narrow page"><h1>Owner login</h1>
 ${error && html`<p class="note bad" role="alert">${error}</p>`}<form method="post" action="/admin/login" class="stack"><label class="f">Password<input type="password" name="password" required autocomplete="current-password" autofocus></label><button class="btn btn-big">Log in</button></form></div>` });
 r.get('/login', (req, res) => loginPage(req, res));
-r.post('/login', rateLimit({ windowMs: 15 * 60_000, limit: 8, skipSuccessfulRequests: false, legacyHeaders: false, message: 'Too many tries. Wait 15 minutes and try again.' }), async (req, res) => {
+r.post('/login', rateLimit({ store: new db.HitStore('login'), windowMs: 15 * 60_000, limit: 8, skipSuccessfulRequests: true, legacyHeaders: false, message: 'Too many tries. Wait 15 minutes and try again.' }), async (req, res) => {
   if (!crypto.timingSafeEqual(sha(req.body.password), sha(process.env.ADMIN_PASSWORD))) { res.status(401); return loginPage(req, res, 'That password isn’t right.'); }
   const token = crypto.randomBytes(32).toString('base64url');
   await q(`INSERT INTO admin_sessions VALUES ($1, now() + interval '30 days')`, [sha(token + process.env.ADMIN_PASSWORD).toString('hex')]);
@@ -43,24 +44,30 @@ r.post('/logout', async (req, res) => {
 
 // ---------- items ----------
 r.get('/', async (req, res) => {
+  await db.tidy();
   const s = await db.settings();
   const tabs = { available: 'For sale', reserved: 'On hold', sold: 'Sold', hidden: 'Hidden' };
   const tab = tabs[req.query.show] ? req.query.show : 'available';
   const counts = Object.fromEntries((await q('SELECT status, count(*)::int AS n FROM items GROUP BY status')).map((x) => [x.status, x.n]));
   const items = await q(`SELECT i.*, (SELECT id FROM photos p WHERE p.item_id = i.id ORDER BY position LIMIT 1) AS photo FROM items i WHERE status = $1 ORDER BY created_at DESC, id DESC LIMIT 300`, [tab]);
+  const [{ demo }] = await q('SELECT count(*)::int AS demo FROM items WHERE is_demo AND status <> \'hidden\'');
   const [todo] = await q(`SELECT count(*) FILTER (WHERE status = 'payment_sent')::int AS check, count(*) FILTER (WHERE status = 'paid')::int AS send FROM orders`);
   await page(req, res, { s, title: 'Items', body: html`<div class="wrap page">
 ${!s.paypal && html`<p class="note bad">Buyers can’t pay yet. <a href="/admin/settings">Add your PayPal.me name in Settings</a>.</p>`}
 ${(todo.check > 0 || todo.send > 0) && html`<p class="note"><a href="/admin/orders">${[todo.check && `${todo.check} payment${todo.check > 1 ? 's' : ''} to check`, todo.send && `${todo.send} order${todo.send > 1 ? 's' : ''} to hand over or mail`].filter(Boolean).join(' and ')}</a></p>`}
 <div class="headrow"><h1>Items</h1><a class="btn btn-big" href="/admin/new">Add an item</a></div>
 <nav class="cats" aria-label="Item status">${Object.entries(tabs).map(([k, v]) => html`<a href="/admin?show=${k}" ${k === tab && html`aria-current="true"`}>${v} ${counts[k] || 0}</a>`)}</nav>
-${items.length ? html`<ul class="lines">${items.map((i) => html`<li>${i.photo ? html`<img src="/photo/${i.photo}/thumb" alt="" loading="lazy">` : html`<span class="nophoto"></span>`}<div><a href="/admin/items/${i.id}">${i.title}</a>${i.is_demo && html`<span class="tag">Sample</span>`}<small>${i.category}, ${weight(i.weight_oz)}${i.pickup_only ? ', pickup only' : ''}</small></div>${sticker(i.price_cents)}</li>`)}</ul>`
-    : html`<div class="empty"><p>${tab === 'available' ? 'Nothing for sale yet. Take a photo of your first item.' : 'Nothing here.'}</p></div>`}</div>` });
+${items.length ? html`<ul class="lines">${items.map((i) => html`<li>${i.photo ? html`<img class="cut" src="/photo/${i.photo}/thumb" alt="" loading="lazy">` : html`<span class="nophoto"></span>`}<div><a href="/admin/items/${i.id}">${i.title}</a>${i.is_demo && html`<span class="tag">Sample</span>`}<small>${i.category}, ${weight(i.weight_oz)}${i.pickup_only ? ', pickup only' : ''}</small></div>${sticker(i.price_cents)}</li>`)}</ul>`
+    : html`<div class="empty"><p>${tab === 'available' ? 'Nothing for sale yet. Take a photo of your first item.' : 'Nothing here.'}</p></div>`}
+<form method="post" action="/admin/samples" class="samples">${demo ? html`<input type="hidden" name="clear" value="1"><button class="linkish">Remove the ${demo} sample items</button>` : html`<button class="linkish">Add 8 sample items to see how the shop looks full</button>`}</form></div>` });
 });
+
+r.post('/samples', async (req, res) => { await (req.body.clear ? samples.clear() : samples.add()); res.redirect(303, '/admin'); });
 
 const itemForm = async (req, res, i, error) => {
   const s = await db.settings();
   const photoIds = i.photo_ids || [];
+  const cuts = photoIds.length ? (await q('SELECT id FROM photos WHERE cutout AND id = ANY($1::uuid[])', [photoIds])).map((p) => p.id) : [];
   const opts = (list, v) => list.map((c) => html`<option ${c === v && html`selected`}>${c}</option>`);
   const locked = i.status === 'reserved' || i.status === 'sold';
   if (error) res.status(400);
@@ -68,12 +75,12 @@ const itemForm = async (req, res, i, error) => {
 ${error && html`<p class="note bad" role="alert">${error}</p>`}
 ${locked && html`<p class="note">This item is ${i.status === 'sold' ? 'sold' : 'on hold for a buyer'}. Changes here won’t alter that order.</p>`}
 <form method="post" action="/admin/items${i.id ? `/${i.id}` : ''}" class="editor" data-editor>
-<div class="snap"><input type="hidden" name="photos" value="${photoIds.join(',')}"><div class="shots" data-shots></div>
+<div class="snap"><input type="hidden" name="photos" value="${photoIds.join(',')}"><div class="shots" data-shots data-cuts="${cuts.join(',')}"></div>
   <label class="btn btn-big btn-wide camera"><input type="file" accept="image/jpeg,image/png,image/webp" multiple data-camera><span>Take or choose photos</span></label>
-  <p class="fine">Up to 6. The first photo is the one shoppers see.</p>
+  <p class="fine">Up to 6. The first photo is the one shoppers see. Backgrounds are removed for you.</p>
   <label class="f">Tell the AI anything it can’t see (optional)<input data-hint maxlength="300" placeholder="Works great, missing one knob"></label>
   <button type="button" class="btn btn-wide" data-describe ${!ai.enabled() && html`disabled`}>Fill it out from the photo</button>
-  ${!ai.enabled() && html`<p class="fine">AI is off. Add ANTHROPIC_API_KEY to turn it on. You can still type the details.</p>`}
+  ${!ai.enabled() && html`<p class="fine">AI writing is off. Add a free OPENROUTER_API_KEY to turn it on (the README shows how). You can still type the details.</p>`}
   <p class="aimsg" role="status" data-status></p></div>
 <div class="fields">
   <label class="f">Title<input name="title" required maxlength="120" value="${i.title || ''}"></label>
@@ -128,31 +135,36 @@ r.post('/items/:id(\\d{1,9})/delete', async (req, res) => {
 });
 
 // ---------- photos and AI ----------
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 6 } });
-r.post('/api/photos', upload.array('photos', 6), async (req, res) => {
-  if (!req.files?.length) throw fail('Choose a photo first.');
-  const ids = [];
-  for (const f of req.files) {
-    let full; let thumb;
-    try {
-      // Re-encoding also strips the GPS location phones hide inside photos.
-      const base = sharp(f.buffer, { limitInputPixels: 80e6 }).rotate().flatten({ background: '#fff' });
-      full = await base.clone().resize(1400, 1400, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
-      thumb = await base.clone().resize(520, 520, { fit: 'cover' }).jpeg({ quality: 76 }).toBuffer();
-    } catch { throw fail('That photo couldn’t be read. Use a JPG or PNG.'); }
-    const [p] = await q('INSERT INTO photos (full_jpg, thumb_jpg) VALUES ($1, $2) RETURNING id', [full, thumb]);
-    ids.push(p.id);
-  }
-  res.json({ ids });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 1 } });
+r.post('/api/photos', upload.single('photo'), async (req, res) => {
+  if (!req.file) throw fail('Choose a photo first.');
+  const cutout = req.body.cutout === '1';
+  let full; let thumb;
+  try {
+    // Re-encoding also strips the GPS location phones hide inside photos.
+    const base = sharp(req.file.buffer, { limitInputPixels: 80e6 }).rotate();
+    if (cutout) {
+      // Trim the empty space so the item stands on the shelf, and keep the background transparent.
+      const none = { r: 0, g: 0, b: 0, alpha: 0 };
+      full = await sharp(await base.ensureAlpha().trim({ background: none, threshold: 12 }).png().toBuffer()).resize(1200, 1200, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 86 }).toBuffer();
+      thumb = await sharp(full).resize(520, 520, { fit: 'contain', position: 'bottom', background: none }).webp({ quality: 82 }).toBuffer();
+    } else {
+      full = await base.clone().flatten({ background: '#fff' }).resize(1400, 1400, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+      thumb = await base.clone().flatten({ background: '#fff' }).resize(520, 520, { fit: 'cover' }).jpeg({ quality: 76 }).toBuffer();
+    }
+  } catch { throw fail('That photo couldn’t be read. Use a JPG or PNG.'); }
+  const [p] = await q('INSERT INTO photos (full_jpg, thumb_jpg, cutout) VALUES ($1, $2, $3) RETURNING id', [full, thumb, cutout]);
+  res.json({ id: p.id, cutout });
 });
-r.post('/api/describe', rateLimit({ windowMs: 3600_000, limit: 200, legacyHeaders: false, message: { error: 'That’s a lot of photos. Wait a bit and try again.' } }), async (req, res) => {
-  if (!ai.enabled()) throw fail('AI is off. Add ANTHROPIC_API_KEY to turn it on.');
+r.post('/api/describe', rateLimit({ store: new db.HitStore('ai'), windowMs: 3600_000, limit: 200, legacyHeaders: false, message: { error: 'That’s a lot of photos. Wait a bit and try again.' } }), async (req, res) => {
+  if (!ai.enabled()) throw fail('AI writing is off. Add a free OPENROUTER_API_KEY to turn it on.');
   const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).filter((x) => UUID.test(x)).slice(0, 4);
   const rows = await q('SELECT full_jpg FROM photos WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids]);
   if (!rows.length) throw fail('Add a photo first.');
-  try { res.json(await ai.describe(rows.map((x) => x.full_jpg), field(req.body, 'hint', 300))); } catch (e) {
+  try { res.json(await ai.describe(await Promise.all(rows.map((x) => sharp(x.full_jpg).flatten({ background: '#fff' }).resize(1024, 1024, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer())), field(req.body, 'hint', 300))); } catch (e) {
     console.error('AI error:', e.message);
-    throw fail(e.status === 401 ? 'The AI key isn’t valid. Check ANTHROPIC_API_KEY.' : e.status === 429 ? 'The AI is busy or out of credit. Try again in a minute.' : 'The AI couldn’t read that photo. Try again, or type the details yourself.', 422);
+    throw fail(e.status === 401 || e.status === 403 ? 'The AI key isn’t valid. Check it in your settings and redeploy.' : e.status === 402 ? 'The AI account is out of credit.'
+      : e.status === 429 ? 'The free AI is busy or you’ve used today’s free turns. Try again in a minute, or type the details yourself.' : 'The AI couldn’t read that photo. Try again, or type the details yourself.', 422);
   }
 });
 

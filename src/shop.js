@@ -7,7 +7,7 @@ const r = require('./router')();
 const { q } = db;
 
 const PER_PAGE = 48;
-const FIRST_PHOTO = '(SELECT p.id FROM photos p WHERE p.item_id = i.id ORDER BY p.position LIMIT 1) AS photo';
+const FIRST_PHOTO = '(SELECT p.id FROM photos p WHERE p.item_id = i.id ORDER BY p.position LIMIT 1) AS photo, (SELECT p.cutout FROM photos p WHERE p.item_id = i.id ORDER BY p.position LIMIT 1) AS cutout';
 const fail = (m, status = 400) => Object.assign(new Error(m), { status });
 const field = (b, k, max) => String(b[k] ?? '').trim().slice(0, max);
 const cartIds = (req) => [...new Set(String(req.cookies.cart || '').split('.').filter((x) => /^\d{1,9}$/.test(x)).map(Number))].slice(0, 40);
@@ -19,7 +19,7 @@ const page = async (req, res, opts) => {
   res.send(layout({ ...opts, s, cart: opts.cart ?? cartIds(req).length }));
 };
 const pic = (i, size = 'thumb') => i.photo
-  ? html`<img src="/photo/${i.photo}/${size}" alt="${i.title}" loading="lazy">` : html`<span class="nophoto">No photo</span>`;
+  ? html`<img src="/photo/${i.photo}/${size}" alt="${i.title}" class="${i.cutout ? 'cut' : ''}" loading="lazy">` : html`<span class="nophoto">No photo</span>`;
 
 const shipText = (i, s) => { const c = i.pickup_only ? null : db.shippingFor(i.weight_oz, s); return c === null ? 'Pickup only' : `Pick up free or ship for ${money(c)}`; };
 const addForm = (i, inCart) => inCart.has(i.id) ? html`<a class="btn btn-ghost" href="/cart">In your cart</a>`
@@ -30,7 +30,7 @@ r.get('/photo/:id/:size', async (req, res, next) => {
   const col = req.params.size === 'full' ? 'full_jpg' : 'thumb_jpg';
   const [p] = await q(`SELECT ${col} AS b FROM photos WHERE id = $1`, [req.params.id]);
   if (!p) return next();
-  res.set('Cache-Control', 'public, max-age=31536000, immutable').type('jpeg').send(p.b);
+  res.set('Cache-Control', 'public, max-age=31536000, immutable').type(p.b[0] === 0x52 ? 'webp' : 'jpeg').send(p.b);
 });
 
 r.get('/', async (req, res) => {
@@ -90,13 +90,13 @@ r.get('/item/:id', async (req, res, next) => {
   const [i] = await q(`SELECT * FROM items WHERE id = $1 AND status <> 'hidden'`, [req.params.id]);
   if (!i) return next();
   const s = await db.settings();
-  const photos = await q('SELECT id FROM photos WHERE item_id = $1 ORDER BY position', [i.id]);
+  const photos = await q('SELECT id, cutout FROM photos WHERE item_id = $1 ORDER BY position', [i.id]);
   const ship = i.pickup_only ? null : db.shippingFor(i.weight_oz, s);
   const inCart = cartIds(req).includes(i.id);
   await page(req, res, { s, title: i.title, description: i.description.slice(0, 160), scripts: ['/shop.js'], body: html`
 <div class="wrap page item"><div class="photos">
-  <div class="mainpic">${photos[0] ? html`<img id="mainpic" src="/photo/${photos[0].id}/full" alt="${i.title}">` : html`<span class="nophoto">No photo</span>`}${sticker(i.price_cents, 'dot-lg')}</div>
-  ${photos.length > 1 && html`<div class="thumbs">${photos.map((p, n) => html`<a href="/photo/${p.id}/full" data-photo aria-label="Photo ${n + 1}"><img src="/photo/${p.id}/thumb" alt=""></a>`)}</div>`}
+  <div class="mainpic">${photos[0] ? html`<img id="mainpic" class="${photos[0].cutout ? 'cut' : ''}" src="/photo/${photos[0].id}/full" alt="${i.title}">` : html`<span class="nophoto">No photo</span>`}${sticker(i.price_cents, 'dot-lg')}</div>
+  ${photos.length > 1 && html`<div class="thumbs">${photos.map((p, n) => html`<a href="/photo/${p.id}/full" data-photo="${p.cutout ? 'cut' : ''}" aria-label="Photo ${n + 1}"><img src="/photo/${p.id}/thumb" alt=""></a>`)}</div>`}
 </div><div class="about">
   <h1>${i.title}</h1><p class="desc">${i.description}</p>
   <dl><dt>Condition</dt><dd>${i.condition}</dd><dt>Category</dt><dd><a href="/?cat=${encodeURIComponent(i.category)}#finds">${i.category}</a></dd>
@@ -168,9 +168,9 @@ ${!c.items.length ? html`<div class="empty"><p>Your cart is empty.</p><a class="
 }
 r.get('/cart', (req, res) => cartPage(req, res));
 
-const slow = (limit, minutes) => rateLimit({ windowMs: minutes * 60_000, limit, standardHeaders: 'draft-7', legacyHeaders: false, message: 'Too many tries. Wait a few minutes and try again.' });
+const slow = (name, limit, minutes) => rateLimit({ store: new db.HitStore(name), windowMs: minutes * 60_000, limit, standardHeaders: 'draft-7', legacyHeaders: false, message: 'Too many tries. Wait a few minutes and try again.' });
 
-r.post('/checkout', slow(12, 60), async (req, res) => {
+r.post('/checkout', slow('checkout', 12, 60), async (req, res) => {
   const b = req.body;
   const v = { delivery: b.delivery === 'ship' ? 'ship' : 'pickup', name: field(b, 'name', 100), email: field(b, 'email', 200), phone: field(b, 'phone', 30),
     address1: field(b, 'address1', 100), address2: field(b, 'address2', 60), city: field(b, 'city', 60), state: field(b, 'state', 2), zip: field(b, 'zip', 10), note: field(b, 'note', 500) };
@@ -245,7 +245,7 @@ const findPage = (req, res, error) => page(req, res, { title: 'Find my order', b
 ${error && html`<p class="note bad" role="alert">${error}</p>`}
 <form method="post" action="/find-order" class="stack"><label class="f">Order number<input name="number" required placeholder="SIL-1001"></label><label class="f">Email<input name="email" type="email" required autocomplete="email"></label><button class="btn btn-big">Find my order</button></form></div>` });
 r.get('/find-order', (req, res) => findPage(req, res));
-r.post('/find-order', slow(15, 15), async (req, res) => {
+r.post('/find-order', slow('find', 15, 15), async (req, res) => {
   const [o] = await q('SELECT token FROM orders WHERE number = $1 AND lower(email) = lower($2)', [field(req.body, 'number', 20).toUpperCase(), field(req.body, 'email', 200)]);
   if (!o) { res.status(404); return findPage(req, res, 'No order matches that number and email. Check both and try again.'); }
   res.redirect(303, `/order/${o.token}`);

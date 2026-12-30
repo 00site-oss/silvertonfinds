@@ -5,11 +5,11 @@ An online garage sale for Silverton, Oregon. Photos, items and orders all live i
 ## Try it on your computer
 
 1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and open it.
-2. In this folder, copy `.env.example` to a new file named `.env`. Set `ADMIN_PASSWORD` (10 or more characters) and `ANTHROPIC_API_KEY`.
+2. In this folder, copy `.env.example` to a new file named `.env`. Set `ADMIN_PASSWORD` (10 or more characters) and `OPENROUTER_API_KEY` (free, see below).
 3. Open a terminal in this folder and run `docker compose up --build`
 4. Visit http://localhost:3000. Your owner page is http://localhost:3000/admin
 
-To see it filled with sample items: `docker compose exec shop npm run demo`. To remove them: `docker compose exec shop npm run demo:clear`.
+To see it filled with sample items, log in as the owner and press "Add 8 sample items" under the item list. The same spot removes them.
 
 **Without Docker:** install Node 20+ and PostgreSQL 13+, create a database, put its address in `DATABASE_URL` in `.env`, then run `npm install` and `npm start`. Tables are created on first start.
 
@@ -19,9 +19,30 @@ To see it filled with sample items: `docker compose exec shop npm run demo`. To 
 2. **Settings:** add a contact email and look over the shipping prices. They are starting guesses, not USPS rates.
 3. **Add an item:** take a photo, check what the AI wrote, publish.
 
-## Put it online
+## Put it online with Vercel
 
-`render.yaml` sets up the shop and database on [Render](https://render.com): put this folder in a private GitHub repository, then choose New > Blueprint there. Check their current prices, and that the database plan you pick does not expire. After it is live, set `SITE_URL` to your web address. Any host that runs Node and PostgreSQL also works. Use https, and set `TRUST_PROXY=1` only if the host puts a proxy in front of the app.
+1. In Vercel, open the project, go to **Storage**, and add **Neon** (PostgreSQL). Connect it to this project. That fills in `DATABASE_URL`.
+2. Go to **Settings > Environment Variables** and add:
+   - `ADMIN_PASSWORD`: your owner password, 10 or more characters
+   - `OPENROUTER_API_KEY`: your free AI key
+   - `SITE_URL`: your web address, such as `https://silvertonfinds.vercel.app`
+3. Go to **Deployments** and redeploy. New settings only apply to new deployments.
+
+If a setting is missing, the site shows a page that names it.
+
+`render.yaml` and `Dockerfile` are there if you ever want a different host.
+
+## The free AI
+
+Listings are written by **Gemma 4**, an open model, through [OpenRouter](https://openrouter.ai). Make an account and a free key at https://openrouter.ai/keys. The free plan has a daily limit on requests. If one free model is busy, the shop tries the next. The free list changes: set `FREE_AI_MODELS` (comma separated) to use other models.
+
+Photos sent to a free model go to an outside company, so keep people, mail and documents out of the picture. To keep everything on your own computer, run Ollama and set `AI_BASE_URL` (see `.env.example`).
+
+The AI suggests; you decide. Check every title, description and price before publishing.
+
+## Transparent backgrounds
+
+When you add a photo, the background is removed on your own phone or computer by an open-source model in `public/cutout`. It needs no key. The first use downloads about 60 MB, so do it on Wi-Fi. If a cutout looks wrong, press "Bring the background back". On an older item, press "Remove the background" and save.
 
 Back up the database now and then: `pg_dump "$DATABASE_URL" > backup.sql`
 

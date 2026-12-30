@@ -1,8 +1,6 @@
 // The logo carved into an Oregon trail sign. Another shop name is carved as text.
-const fs = require('fs');
-const path = require('path');
 const { Safe, html } = require('./html');
-const logo = fs.readFileSync(path.join(__dirname, '../public/logo-green.svg'), 'utf8');
+const logo = require('./logo');
 const box = logo.match(/viewBox="([^"]+)"/)[1];
 const carved = (color, dy) => `<svg x="70" y="${52 + dy}" width="420" height="150" viewBox="${box}">${logo.replace(/^<svg[^>]*>|<\/svg>$/g, '').replace(/stroke="#[^"]+"/, `stroke="${color}"`)}</svg>`;
 const fern = (x, y, k) => { let d = ''; for (let a = -70; a <= 70; a += 20) { const r = a * Math.PI / 180; d += `M${x} ${y}Q${(x + Math.sin(r) * 34 * k).toFixed(0)} ${(y - 58 * k * Math.cos(r)).toFixed(0)} ${(x + Math.sin(r) * 74 * k).toFixed(0)} ${(y - 52 * k * Math.cos(r)).toFixed(0)}`; } return d; };

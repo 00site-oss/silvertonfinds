@@ -1,6 +1,6 @@
 // Photo gallery on item pages
 document.querySelectorAll('[data-photo]').forEach((a) => a.addEventListener('click', (e) => {
-  e.preventDefault(); document.getElementById('mainpic').src = a.href;
+  e.preventDefault(); const m = document.getElementById('mainpic'); m.src = a.href; m.className = a.dataset.photo;
 }));
 // Checkout: hide the address for pickup and keep the total right
 const form = document.querySelector('[data-checkout]');

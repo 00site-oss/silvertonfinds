@@ -5,18 +5,13 @@ const path = require('path');
 const db = require('./src/db');
 const { html, layout } = require('./src/html');
 
-for (const k of ['DATABASE_URL', 'ADMIN_PASSWORD']) {
-  if (!process.env[k]) { console.error(`Missing ${k}. Copy .env.example to .env and fill it in.`); process.exit(1); }
-}
-if (process.env.ADMIN_PASSWORD.length < 10) { console.error('ADMIN_PASSWORD must be at least 10 characters.'); process.exit(1); }
-
 const app = express();
 app.disable('x-powered-by');
-if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+if (process.env.TRUST_PROXY === '1' || process.env.VERCEL) app.set('trust proxy', 1);
 
 app.use((req, res, next) => {
   res.set({
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
   });
   // Block form posts coming from other websites.
@@ -32,6 +27,24 @@ app.get('/healthz', (req, res) => res.send('ok'));
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
 app.use(cookieParser(), express.urlencoded({ extended: false, limit: '100kb' }), express.json({ limit: '20kb' }));
 
+// Missing settings show a page that says what to do, instead of crashing.
+const plain = (title, body) => '<!doctype html>' + html`<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/style.css"></head><body><main class="wrap narrow page"><h1>${title}</h1>${body}</main></body></html>`;
+const missing = () => [
+  !db.url && ['DATABASE_URL', 'the address of your PostgreSQL database. On Vercel, add Neon from the Storage tab and it is filled in for you.'],
+  !process.env.ADMIN_PASSWORD ? ['ADMIN_PASSWORD', 'the password for your owner page, 10 characters or more.']
+    : process.env.ADMIN_PASSWORD.length < 10 && ['ADMIN_PASSWORD', 'this is set but too short. Use 10 characters or more.'],
+].filter(Boolean);
+app.use(async (req, res, next) => {
+  const need = missing();
+  if (need.length) {
+    console.error('Missing settings:', need.map((n) => n[0]).join(', '));
+    return res.status(503).send(plain('Almost ready to open', html`<p>The shop is installed. It needs ${need.length === 1 ? 'one more setting' : 'these settings'}:</p><ul class="steps">${need.map(([k, v]) => html`<li><b>${k}</b>: ${v}</li>`)}</ul><p>On Vercel, open your project, then Settings, then Environment Variables. After saving, redeploy. On your own computer, put them in the .env file and restart.</p>`));
+  }
+  try { await db.ready(); next(); } catch (e) {
+    console.error('Database error:', e.message);
+    res.status(503).send(plain('The shop can’t reach its database', html`<p>Check that DATABASE_URL is right and the database is running, then reload. The exact error is in the server logs.</p>`));
+  }
+});
 app.use('/admin', require('./src/admin'));
 app.use('/', require('./src/shop'));
 
@@ -48,16 +61,9 @@ app.use((err, req, res, next) => {
   problem(res, code, 'That didn’t go through', code < 500 ? err.message : 'Something went wrong on our side. Go back and try again.');
 });
 
-(async () => {
-  for (let i = 1; ; i++) {
-    try { await db.init(); break; } catch (e) {
-      if (i === 10) { console.error('Could not reach PostgreSQL:', e.message); process.exit(1); }
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-  }
-  const tidy = () => db.q(`DELETE FROM photos WHERE item_id IS NULL AND created_at < now() - interval '1 day'`)
-    .then(() => db.q('DELETE FROM admin_sessions WHERE expires_at < now()')).catch((e) => console.error(e.message));
-  tidy(); setInterval(tidy, 3600_000).unref();
+// Vercel imports the app and handles the port itself. Everywhere else, listen here.
+module.exports = app;
+if (require.main === module && !process.env.VERCEL) {
   const port = process.env.PORT || 3000;
   app.listen(port, () => console.log(`Garage sale is open at http://localhost:${port}  (owner login: /admin)`));
-})();
+}

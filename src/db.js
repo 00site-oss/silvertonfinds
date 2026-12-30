@@ -1,8 +1,8 @@
 const { Pool } = require('pg');
-const fs = require('fs');
-const path = require('path');
+const SCHEMA = require('./schema');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+const pool = new Pool({ connectionString: url, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 pool.on('error', (e) => console.error('Database connection error:', e.message));
 const q = async (sql, params) => (await pool.query(sql, params)).rows;
 
@@ -19,7 +19,26 @@ async function tx(fn) {
   } finally { c.release(); }
 }
 
-const init = () => pool.query(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
+// Creates the tables the first time anything needs them. If the database is unreachable, the next visit tries again.
+// The lock stops two copies of the server creating tables at the same moment.
+let started;
+const ready = () => (started ||= pool.query(`SELECT pg_advisory_xact_lock(97381);\n${SCHEMA}`).catch((e) => { started = null; throw e; }));
+
+// Counts tries in the database, so limits hold even when a host runs several copies of the server.
+class HitStore {
+  constructor(name) { this.prefix = name; }
+  init(o) { this.ms = o.windowMs; }
+  async increment(key) {
+    const [r] = await q(`INSERT INTO rate_hits VALUES ($1, 1, now() + $2 * interval '1 millisecond')
+      ON CONFLICT (key) DO UPDATE SET hits = CASE WHEN rate_hits.reset_at < now() THEN 1 ELSE rate_hits.hits + 1 END,
+      reset_at = CASE WHEN rate_hits.reset_at < now() THEN excluded.reset_at ELSE rate_hits.reset_at END RETURNING hits, reset_at`, [`${this.prefix}:${key}`, this.ms]);
+    return { totalHits: r.hits, resetTime: r.reset_at };
+  }
+  async decrement(key) { await q('UPDATE rate_hits SET hits = greatest(hits - 1, 0) WHERE key = $1', [`${this.prefix}:${key}`]); }
+  async resetKey(key) { await q('DELETE FROM rate_hits WHERE key = $1', [`${this.prefix}:${key}`]); }
+}
+const tidy = () => q(`DELETE FROM photos WHERE item_id IS NULL AND created_at < now() - interval '1 day'`)
+  .then(() => q('DELETE FROM admin_sessions WHERE expires_at < now()')).then(() => q('DELETE FROM rate_hits WHERE reset_at < now()'));
 
 const DEFAULTS = {
   store_name: 'Silverton Finds',
@@ -52,4 +71,4 @@ function shippingFor(oz, s) {
   return t ? t.cents : null;
 }
 
-module.exports = { pool, q, tx, init, settings, parseTiers, shippingFor };
+module.exports = { url, pool, q, tx, ready, HitStore, tidy, settings, parseTiers, shippingFor };
